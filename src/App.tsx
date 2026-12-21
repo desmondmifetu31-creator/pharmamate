@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -117,6 +119,17 @@ function PharmamateWorkspace() {
 
   // Auth listener & profile hydration
   useEffect(() => {
+    void getRedirectResult(auth).catch((err: unknown) => {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `This domain (${window.location.hostname}) is not authorized for sign-in yet. Add it under Firebase Console → Authentication → Settings → Authorized domains.`,
+        );
+      } else if (code) {
+        setAuthError(`Sign-in failed (${code}). Please try again.`);
+      }
+    });
+
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (!user) {
@@ -397,10 +410,40 @@ function PharmamateWorkspace() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
       const message = err instanceof Error ? err.message : '';
-      if (!message.includes('popup-closed-by-user')) {
-        setAuthError('Sign-in was blocked or failed. Please allow popups and try again.');
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        message.includes('popup-closed-by-user')
+      ) {
+        return;
       }
+      if (code === 'auth/popup-blocked' || message.includes('popup-blocked')) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          const redirectCode = (redirectErr as { code?: string })?.code ?? '';
+          setAuthError(
+            redirectCode
+              ? `Popup was blocked and redirect sign-in failed (${redirectCode}).`
+              : 'Popups are blocked in this browser. Please allow popups and try again.',
+          );
+          return;
+        }
+      }
+      if (code === 'auth/unauthorized-domain' || message.includes('unauthorized-domain')) {
+        setAuthError(
+          `This domain (${window.location.hostname}) is not authorized for sign-in yet. Add it under Firebase Console → Authentication → Settings → Authorized domains.`,
+        );
+        return;
+      }
+      setAuthError(
+        code
+          ? `Sign-in failed (${code}). Please try again.`
+          : 'Sign-in failed. Please try again.',
+      );
     } finally {
       setSigningIn(false);
     }
