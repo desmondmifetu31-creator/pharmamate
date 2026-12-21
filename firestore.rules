@@ -1,0 +1,562 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Primitives
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCareCode(code) {
+      return code is string && code.size() == 10 && code.matches('^CRX-[A-Z0-9]{6}$');
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTimeStr(t) {
+      return t is string && t.size() == 5 && t.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$');
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function rxDoc(rxId) {
+      return get(/databases/$(database)/documents/prescriptions/$(rxId));
+    }
+
+    function rxExists(rxId) {
+      return exists(/databases/$(database)/documents/prescriptions/$(rxId));
+    }
+
+    function isRxMember(rxData) {
+      return rxData.patientId == request.auth.uid || rxData.pharmacistId == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'pharmacyName', 'licenseNumber',
+          'careCode', 'preferredWorkspace', 'notificationsEnabled',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'pharmacyName', 'licenseNumber',
+          'phoneNumber', 'careCode', 'preferredWorkspace', 'roleLocked',
+          'notificationsEnabled', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.pharmacyName is string && data.pharmacyName.size() <= 120 &&
+        data.licenseNumber is string && data.licenseNumber.size() <= 60 &&
+        (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 32)) &&
+        isValidCareCode(data.careCode) &&
+        data.preferredWorkspace in ['patient', 'pharmacist'] &&
+        (!('roleLocked' in data) || data.roleLocked is bool) &&
+        data.notificationsEnabled is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCareCodeRecord(data) {
+      return data.keys().hasAll(['code', 'patientId', 'displayLabel', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'patientId', 'displayLabel', 'createdAt', 'updatedAt']) &&
+        isValidCareCode(data.code) &&
+        isValidId(data.patientId) &&
+        data.displayLabel is string && data.displayLabel.size() >= 1 && data.displayLabel.size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrescription(data) {
+      return data.keys().hasAll([
+          'rxId', 'rxNumber', 'pharmacistId', 'pharmacistName', 'pharmacyName',
+          'patientId', 'patientName', 'patientCareCode', 'medicationName',
+          'genericName', 'dosage', 'form', 'frequency', 'timesOfDay',
+          'durationDays', 'startDate', 'endDate', 'withFood', 'instructions',
+          'warnings', 'refillsTotal', 'refillsUsed', 'status', 'totalDoses',
+          'dosesTaken', 'dosesMissed', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'rxId', 'rxNumber', 'pharmacistId', 'pharmacistName', 'pharmacyName',
+          'pharmacistPhone', 'patientId', 'patientName', 'patientCareCode',
+          'patientPhone', 'medicationName', 'genericName', 'dosage', 'form',
+          'frequency', 'timesOfDay', 'durationDays', 'startDate', 'endDate',
+          'withFood', 'instructions', 'warnings', 'refillsTotal', 'refillsUsed',
+          'status', 'totalDoses', 'dosesTaken', 'dosesMissed', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.rxId) &&
+        data.rxNumber is string && data.rxNumber.size() >= 4 && data.rxNumber.size() <= 32 &&
+          data.rxNumber.matches('^RX-[A-Z0-9\\-]+$') &&
+        isValidId(data.pharmacistId) &&
+        data.pharmacistName is string && data.pharmacistName.size() >= 1 && data.pharmacistName.size() <= 100 &&
+        data.pharmacyName is string && data.pharmacyName.size() >= 1 && data.pharmacyName.size() <= 120 &&
+        (!('pharmacistPhone' in data) || (data.pharmacistPhone is string && data.pharmacistPhone.size() <= 32)) &&
+        isValidId(data.patientId) &&
+        data.patientName is string && data.patientName.size() >= 1 && data.patientName.size() <= 100 &&
+        isValidCareCode(data.patientCareCode) &&
+        (!('patientPhone' in data) || (data.patientPhone is string && data.patientPhone.size() <= 32)) &&
+        data.medicationName is string && data.medicationName.size() >= 1 && data.medicationName.size() <= 120 &&
+        data.genericName is string && data.genericName.size() <= 120 &&
+        data.dosage is string && data.dosage.size() >= 1 && data.dosage.size() <= 60 &&
+        data.form in ['tablet', 'capsule', 'liquid', 'inhaler', 'injection', 'drops', 'patch', 'cream'] &&
+        data.frequency in [
+          'once_daily', 'twice_daily', 'three_times_daily', 'four_times_daily',
+          'every_12_hours', 'every_8_hours', 'as_needed', 'weekly'
+        ] &&
+        data.timesOfDay is list && data.timesOfDay.size() >= 1 && data.timesOfDay.size() <= 4 &&
+          isValidTimeStr(data.timesOfDay[0]) &&
+        data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 365 &&
+        isValidDateStr(data.startDate) &&
+        isValidDateStr(data.endDate) &&
+        data.withFood in ['with_food', 'empty_stomach', 'before_bed', 'anytime'] &&
+        data.instructions is string && data.instructions.size() <= 600 &&
+        data.warnings is string && data.warnings.size() <= 400 &&
+        data.refillsTotal is int && data.refillsTotal >= 0 && data.refillsTotal <= 12 &&
+        data.refillsUsed is int && data.refillsUsed >= 0 && data.refillsUsed <= data.refillsTotal &&
+        data.status in ['active', 'paused', 'completed', 'discontinued'] &&
+        data.totalDoses is int && data.totalDoses >= 1 && data.totalDoses <= 1500 &&
+        data.dosesTaken is int && data.dosesTaken >= 0 && data.dosesTaken <= 1500 &&
+        data.dosesMissed is int && data.dosesMissed >= 0 && data.dosesMissed <= 1500 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDoseLog(data) {
+      return data.keys().hasAll([
+          'doseId', 'rxId', 'patientId', 'pharmacistId', 'medicationName',
+          'dosage', 'scheduledDate', 'scheduledTime', 'status', 'note',
+          'recordedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'doseId', 'rxId', 'patientId', 'pharmacistId', 'medicationName',
+          'dosage', 'scheduledDate', 'scheduledTime', 'status', 'note',
+          'recordedAt', 'updatedAt'
+        ]) &&
+        isValidId(data.doseId) &&
+        isValidId(data.rxId) &&
+        isValidId(data.patientId) &&
+        isValidId(data.pharmacistId) &&
+        data.medicationName is string && data.medicationName.size() >= 1 && data.medicationName.size() <= 120 &&
+        data.dosage is string && data.dosage.size() >= 1 && data.dosage.size() <= 60 &&
+        isValidDateStr(data.scheduledDate) &&
+        isValidTimeStr(data.scheduledTime) &&
+        data.status in ['taken', 'missed', 'skipped'] &&
+        data.note is string && data.note.size() <= 300 &&
+        data.recordedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRxMessage(data) {
+      return data.keys().hasAll([
+          'messageId', 'rxId', 'senderId', 'senderName', 'senderRole',
+          'patientId', 'pharmacistId', 'body', 'isRead', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'messageId', 'rxId', 'senderId', 'senderName', 'senderRole',
+          'patientId', 'pharmacistId', 'body', 'isRead', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.messageId) &&
+        isValidId(data.rxId) &&
+        isValidId(data.senderId) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
+        data.senderRole in ['patient', 'pharmacist'] &&
+        isValidId(data.patientId) &&
+        isValidId(data.pharmacistId) &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 1000 &&
+        data.isRead is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRefillRequest(data) {
+      return data.keys().hasAll([
+          'reqId', 'rxId', 'rxNumber', 'medicationName', 'patientId',
+          'patientName', 'pharmacistId', 'status', 'patientNote',
+          'pharmacistNote', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'reqId', 'rxId', 'rxNumber', 'medicationName', 'patientId',
+          'patientName', 'pharmacistId', 'status', 'patientNote',
+          'pharmacistNote', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.reqId) &&
+        isValidId(data.rxId) &&
+        data.rxNumber is string && data.rxNumber.size() >= 4 && data.rxNumber.size() <= 32 &&
+          data.rxNumber.matches('^RX-[A-Z0-9\\-]+$') &&
+        data.medicationName is string && data.medicationName.size() >= 1 && data.medicationName.size() <= 120 &&
+        isValidId(data.patientId) &&
+        data.patientName is string && data.patientName.size() >= 1 && data.patientName.size() <= 100 &&
+        isValidId(data.pharmacistId) &&
+        data.status in ['pending', 'approved', 'declined'] &&
+        data.patientNote is string && data.patientNote.size() <= 400 &&
+        data.pharmacistNote is string && data.pharmacistNote.size() <= 400 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. /admins/{adminId} — Read-only admin bootstrap records
+    // -------------------------------------------------------------------------
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isOwner(adminId);
+      allow list, create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. /users/{userId} — Private PII Profile (strict owner/admin isolation)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        userId == request.auth.uid &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        (isOwner(userId) || isAdmin()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().careCode == existing().careCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'pharmacyName', 'licenseNumber', 'phoneNumber',
+          'preferredWorkspace', 'roleLocked', 'notificationsEnabled', 'updatedAt'
+        ]) &&
+        (
+          (!('roleLocked' in existing()) || existing().roleLocked == false)
+            ? (
+                incoming().preferredWorkspace == existing().preferredWorkspace ||
+                ('roleLocked' in incoming() && incoming().roleLocked == true)
+              )
+            : (
+                incoming().preferredWorkspace == existing().preferredWorkspace &&
+                'roleLocked' in incoming() &&
+                incoming().roleLocked == true
+              )
+        );
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. /careCodes/{code} — Non-PII exact lookup (list forbidden)
+    // -------------------------------------------------------------------------
+    match /careCodes/{code} {
+      allow get: if isValidCareCode(code) && isVerifiedUser();
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidCareCode(code) &&
+        isValidCareCodeRecord(incoming()) &&
+        incoming().code == code &&
+        incoming().patientId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidCareCode(code) &&
+        isValidCareCodeRecord(incoming()) &&
+        (existing().patientId == request.auth.uid || isAdmin()) &&
+        incoming().code == existing().code &&
+        incoming().patientId == existing().patientId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayLabel', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. /prescriptions/{rxId} — Core clinical prescription records
+    // -------------------------------------------------------------------------
+    match /prescriptions/{rxId} {
+      allow get: if isValidId(rxId) && isSignedIn() && (
+        isRxMember(existing()) || isAdmin()
+      );
+
+      allow list: if isSignedIn() && (
+        existing().patientId == request.auth.uid ||
+        existing().pharmacistId == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(rxId) &&
+        isValidPrescription(incoming()) &&
+        incoming().rxId == rxId &&
+        incoming().pharmacistId == request.auth.uid &&
+        incoming().dosesTaken == 0 &&
+        incoming().dosesMissed == 0 &&
+        incoming().refillsUsed == 0 &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(incoming().patientId));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(rxId) &&
+        isValidPrescription(incoming()) &&
+        incoming().rxId == existing().rxId &&
+        incoming().rxNumber == existing().rxNumber &&
+        incoming().pharmacistId == existing().pharmacistId &&
+        incoming().patientId == existing().patientId &&
+        incoming().patientCareCode == existing().patientCareCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().status in ['active', 'paused'] &&
+            (
+              // Pharmacist updates prescription guidance, status, or refills
+              (
+                existing().pharmacistId == request.auth.uid &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'instructions', 'warnings', 'status', 'withFood',
+                  'timesOfDay', 'refillsTotal', 'refillsUsed',
+                  'pharmacistPhone', 'patientPhone', 'updatedAt'
+                ])
+              ) ||
+              // Patient logs adherence count updates (synced atomically with doses subcollection)
+              (
+                existing().patientId == request.auth.uid &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'dosesTaken', 'dosesMissed', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(rxId) && isAdmin();
+
+      // -----------------------------------------------------------------------
+      // 4a. /prescriptions/{rxId}/doses/{doseId} — Adherence logs (Master Gate)
+      // -----------------------------------------------------------------------
+      match /doses/{doseId} {
+        allow get: if isValidId(rxId) && isValidId(doseId) && isSignedIn() && (
+          isAdmin() ||
+          (rxExists(rxId) && isRxMember(rxDoc(rxId).data))
+        );
+
+        allow list: if isSignedIn() && (
+          (
+            (existing().patientId == request.auth.uid || existing().pharmacistId == request.auth.uid) &&
+            rxExists(rxId) &&
+            isRxMember(rxDoc(rxId).data)
+          ) ||
+          isAdmin()
+        );
+
+        allow create: if isVerifiedUser() &&
+          isValidId(rxId) &&
+          isValidId(doseId) &&
+          isValidDoseLog(incoming()) &&
+          incoming().doseId == doseId &&
+          incoming().rxId == rxId &&
+          incoming().recordedAt == request.time &&
+          incoming().updatedAt == request.time &&
+          rxExists(rxId) &&
+          rxDoc(rxId).data.patientId == request.auth.uid &&
+          rxDoc(rxId).data.patientId == incoming().patientId &&
+          rxDoc(rxId).data.pharmacistId == incoming().pharmacistId &&
+          rxDoc(rxId).data.status in ['active', 'paused'] &&
+          getAfter(/databases/$(database)/documents/prescriptions/$(rxId)).data.updatedAt == request.time;
+
+        allow update: if isVerifiedUser() &&
+          isValidId(rxId) &&
+          isValidId(doseId) &&
+          isValidDoseLog(incoming()) &&
+          incoming().doseId == existing().doseId &&
+          incoming().rxId == existing().rxId &&
+          incoming().patientId == existing().patientId &&
+          incoming().pharmacistId == existing().pharmacistId &&
+          incoming().scheduledDate == existing().scheduledDate &&
+          incoming().scheduledTime == existing().scheduledTime &&
+          incoming().recordedAt == existing().recordedAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              rxExists(rxId) &&
+              rxDoc(rxId).data.patientId == request.auth.uid &&
+              rxDoc(rxId).data.status in ['active', 'paused'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'updatedAt']) &&
+              getAfter(/databases/$(database)/documents/prescriptions/$(rxId)).data.updatedAt == request.time
+            )
+          );
+
+        allow delete: if isValidId(rxId) && isValidId(doseId) && isAdmin();
+      }
+
+      // -----------------------------------------------------------------------
+      // 4b. /prescriptions/{rxId}/messages/{messageId} — Care thread (Master Gate)
+      // -----------------------------------------------------------------------
+      match /messages/{messageId} {
+        allow get: if isValidId(rxId) && isValidId(messageId) && isSignedIn() && (
+          isAdmin() ||
+          (rxExists(rxId) && isRxMember(rxDoc(rxId).data))
+        );
+
+        allow list: if isSignedIn() && (
+          (
+            (existing().patientId == request.auth.uid || existing().pharmacistId == request.auth.uid) &&
+            rxExists(rxId) &&
+            isRxMember(rxDoc(rxId).data)
+          ) ||
+          isAdmin()
+        );
+
+        allow create: if isVerifiedUser() &&
+          isValidId(rxId) &&
+          isValidId(messageId) &&
+          isValidRxMessage(incoming()) &&
+          incoming().messageId == messageId &&
+          incoming().rxId == rxId &&
+          incoming().senderId == request.auth.uid &&
+          incoming().isRead == false &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          rxExists(rxId) &&
+          isRxMember(rxDoc(rxId).data) &&
+          rxDoc(rxId).data.patientId == incoming().patientId &&
+          rxDoc(rxId).data.pharmacistId == incoming().pharmacistId &&
+          (
+            (incoming().senderRole == 'patient' && rxDoc(rxId).data.patientId == request.auth.uid) ||
+            (incoming().senderRole == 'pharmacist' && rxDoc(rxId).data.pharmacistId == request.auth.uid)
+          );
+
+        allow update: if isVerifiedUser() &&
+          isValidId(rxId) &&
+          isValidId(messageId) &&
+          isValidRxMessage(incoming()) &&
+          incoming().messageId == existing().messageId &&
+          incoming().rxId == existing().rxId &&
+          incoming().senderId == existing().senderId &&
+          incoming().senderRole == existing().senderRole &&
+          incoming().patientId == existing().patientId &&
+          incoming().pharmacistId == existing().pharmacistId &&
+          incoming().body == existing().body &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              rxExists(rxId) &&
+              isRxMember(rxDoc(rxId).data) &&
+              existing().senderId != request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isValidId(rxId) && isValidId(messageId) && isAdmin();
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. /refillRequests/{reqId} — Refill workflow with terminal state locking
+    // -------------------------------------------------------------------------
+    match /refillRequests/{reqId} {
+      allow get: if isValidId(reqId) && isSignedIn() && (
+        existing().patientId == request.auth.uid ||
+        existing().pharmacistId == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow list: if isSignedIn() && (
+        existing().patientId == request.auth.uid ||
+        existing().pharmacistId == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(reqId) &&
+        isValidRefillRequest(incoming()) &&
+        incoming().reqId == reqId &&
+        incoming().patientId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().pharmacistNote == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        rxExists(incoming().rxId) &&
+        rxDoc(incoming().rxId).data.patientId == request.auth.uid &&
+        rxDoc(incoming().rxId).data.pharmacistId == incoming().pharmacistId &&
+        rxDoc(incoming().rxId).data.refillsUsed < rxDoc(incoming().rxId).data.refillsTotal;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(reqId) &&
+        isValidRefillRequest(incoming()) &&
+        incoming().reqId == existing().reqId &&
+        incoming().rxId == existing().rxId &&
+        incoming().rxNumber == existing().rxNumber &&
+        incoming().patientId == existing().patientId &&
+        incoming().pharmacistId == existing().pharmacistId &&
+        incoming().patientNote == existing().patientNote &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().status == 'pending' &&
+            existing().pharmacistId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'pharmacistNote', 'updatedAt'
+            ]) &&
+            (
+              incoming().status == 'declined' ||
+              (
+                incoming().status == 'approved' &&
+                getAfter(/databases/$(database)/documents/prescriptions/$(existing().rxId)).data.updatedAt == request.time
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(reqId) && isAdmin();
+    }
+  }
+}

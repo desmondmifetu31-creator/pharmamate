@@ -1,0 +1,1003 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  limit,
+  onSnapshot,
+  query,
+  where,
+} from 'firebase/firestore';
+import {
+  Bell,
+  CheckCircle2,
+  ClipboardList,
+  FilePlus2,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  MessageSquare,
+  RefreshCw,
+  Settings,
+  X,
+} from 'lucide-react';
+import { auth, db, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
+import {
+  ensureUserProfile,
+  fetchUserProfile,
+  loadSamplePrescriptions,
+  updateUserProfile,
+} from './lib/dataService';
+import {
+  type AppNotification,
+  type DoseLog,
+  type Prescription,
+  type RefillRequest,
+  type UserProfile,
+  type WorkspaceMode,
+} from './types/medication';
+import {
+  buildScheduleForDate,
+  formatDateISO,
+  formatTimeDisplay,
+} from './lib/schedule';
+import { playGentleReminderChime } from './lib/accessibility';
+import {
+  getCurrentPushEndpoint,
+  sendTestWebPush,
+  subscribeToWebPush,
+  syncPushSchedules,
+} from './lib/pushNotifications';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { LandingPage } from './components/LandingPage';
+import { WorkspaceSelector } from './components/WorkspaceSelector';
+import { PatientWorkspace, type PatientTab } from './components/patient/PatientWorkspace';
+import { PatientHelpView } from './components/patient/PatientHelpView';
+import { HealthAssistantView } from './components/patient/HealthAssistantView';
+import { TodayScheduleView } from './components/patient/TodayScheduleView';
+import { MyPrescriptionsView } from './components/patient/MyPrescriptionsView';
+import { HistoryAdherenceView } from './components/patient/HistoryAdherenceView';
+import { PharmacistOverviewView } from './components/pharmacist/PharmacistOverviewView';
+import { IssuePrescriptionView } from './components/pharmacist/IssuePrescriptionView';
+import { PrescriptionsTableView } from './components/pharmacist/PrescriptionsTableView';
+import { RefillRequestsView } from './components/pharmacist/RefillRequestsView';
+import { MessagesInboxView } from './components/MessagesInboxView';
+import { MessageDrawer } from './components/MessageDrawer';
+import { NotificationDrawer } from './components/NotificationDrawer';
+import { ProfileSettingsModal } from './components/ProfileSettingsModal';
+import { CallModal, type CallTarget } from './components/CallModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
+
+type PharmacistTab = 'overview' | 'issue' | 'prescriptions' | 'refills' | 'messages';
+
+function PharmamateWorkspace() {
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [savingRole, setSavingRole] = useState(false);
+  const [roleError, setRoleError] = useState<string | null>(null);
+  const [patientTab, setPatientTab] = useState<PatientTab>('schedule');
+  const [pharmacistTab, setPharmacistTab] = useState<PharmacistTab>('overview');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
+  const [confirmedRxIds, setConfirmedRxIds] = useState<string[]>([]);
+  const [prescriptionsLoading, setPrescriptionsLoading] = useState(true);
+  const [refillRequests, setRefillRequests] = useState<RefillRequest[]>([]);
+  const [logsByRx, setLogsByRx] = useState<Record<string, Record<string, DoseLog>>>({});
+
+  const [messageRx, setMessageRx] = useState<Prescription | null>(null);
+  const [callTarget, setCallTarget] = useState<CallTarget | null>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [loadingSamples, setLoadingSamples] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(
+    () => (typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'),
+  );
+  const [pushActive, setPushActive] = useState(false);
+  const pushEndpointRef = useRef<string | null>(null);
+  const notifiedSlotsRef = useRef<Set<string>>(new Set());
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 4000);
+  };
+
+  // Auth listener & profile hydration
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (!user) {
+        setProfile(null);
+        setRoleError(null);
+        setPrescriptions([]);
+        setConfirmedRxIds([]);
+        setRefillRequests([]);
+        setLogsByRx({});
+        setPrescriptionsLoading(false);
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        const userProfile = await fetchUserProfile(user.uid);
+        setProfile(userProfile);
+      } catch (err) {
+        console.error('Failed to hydrate profile:', err);
+        setAuthError('Unable to load your profile. Please verify your Google account email and try again.');
+      } finally {
+        setAuthReady(true);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  const uid = firebaseUser?.uid ?? null;
+  const workspaceMode: WorkspaceMode = profile?.preferredWorkspace ?? 'patient';
+  const scopeField = workspaceMode === 'patient' ? 'patientId' : 'pharmacistId';
+
+  // Live prescriptions listener scoped to current workspace role
+  useEffect(() => {
+    if (!authReady || !uid || !profile?.roleLocked) return;
+    setPrescriptionsLoading(true);
+    setConfirmedRxIds([]);
+    const path = 'prescriptions';
+    const q = query(collection(db, path), where(scopeField, '==', uid), limit(50));
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => d.data() as Prescription)
+          .sort((a, b) => {
+            const ta = a.createdAt?.toMillis() ?? Date.now();
+            const tb = b.createdAt?.toMillis() ?? Date.now();
+            return tb - ta;
+          });
+        if (!snapshot.metadata.fromCache) {
+          const serverConfirmed = snapshot.docs
+            .filter((d) => !d.metadata.hasPendingWrites)
+            .map((d) => d.id)
+            .sort()
+            .slice(0, 12);
+          setConfirmedRxIds(serverConfirmed);
+        }
+        setPrescriptions(list);
+        setPrescriptionsLoading(false);
+      },
+      (err) => {
+        setPrescriptionsLoading(false);
+        handleFirestoreError(err, OperationType.LIST, path);
+      },
+    );
+    return unsubscribe;
+  }, [authReady, uid, profile, scopeField]);
+
+  // Live refill requests listener scoped to current workspace role
+  useEffect(() => {
+    if (!authReady || !uid || !profile?.roleLocked) return;
+    const path = 'refillRequests';
+    const q = query(collection(db, path), where(scopeField, '==', uid), limit(50));
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => d.data() as RefillRequest)
+          .sort((a, b) => {
+            const ta = a.createdAt?.toMillis() ?? Date.now();
+            const tb = b.createdAt?.toMillis() ?? Date.now();
+            return tb - ta;
+          });
+        setRefillRequests(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, path);
+      },
+    );
+    return unsubscribe;
+  }, [authReady, uid, profile, scopeField]);
+
+  // Live dose logs listener only for server-confirmed prescriptions (bounded up to 12)
+  const confirmedRxIdsKey = confirmedRxIds.join(',');
+
+  useEffect(() => {
+    if (!authReady || !uid || !confirmedRxIdsKey) {
+      if (!confirmedRxIdsKey) setLogsByRx({});
+      return;
+    }
+
+    const ids = confirmedRxIdsKey.split(',').filter(Boolean);
+    const unsubscribes = ids.map((rxId) => {
+      const path = `prescriptions/${rxId}/doses`;
+      const q = query(collection(db, path), where(scopeField, '==', uid), limit(200));
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const map: Record<string, DoseLog> = {};
+          for (const d of snapshot.docs) {
+            const log = d.data() as DoseLog;
+            map[log.doseId] = log;
+          }
+          setLogsByRx((prev) => ({ ...prev, [rxId]: map }));
+        },
+        (err) => {
+          handleFirestoreError(err, OperationType.LIST, path);
+        },
+      );
+    });
+
+    return () => {
+      for (const unsub of unsubscribes) unsub();
+    };
+  }, [authReady, uid, confirmedRxIdsKey, scopeField]);
+
+  // Compute live notifications (overdue doses, due-soon reminders, pending refills, flagged scripts)
+  const todayStr = formatDateISO(new Date());
+  const todaySlots = useMemo(
+    () => buildScheduleForDate(prescriptions, logsByRx, todayStr, new Date()),
+    [prescriptions, logsByRx, todayStr],
+  );
+
+  const notifications = useMemo<AppNotification[]>(() => {
+    const items: AppNotification[] = [];
+
+    if (workspaceMode === 'patient') {
+      for (const slot of todaySlots) {
+        if (slot.status === 'overdue') {
+          items.push({
+            id: `overdue_${slot.slotKey}`,
+            kind: 'missed',
+            title: `Overdue: ${slot.rx.medicationName}`,
+            detail: `${slot.rx.dosage} scheduled at ${formatTimeDisplay(slot.scheduledTime)} has not been logged.`,
+            timestampLabel: `Today · ${formatTimeDisplay(slot.scheduledTime)}`,
+            rxId: slot.rx.rxId,
+          });
+        } else if (slot.status === 'due_soon') {
+          items.push({
+            id: `due_${slot.slotKey}`,
+            kind: 'due_soon',
+            title: `Upcoming dose: ${slot.rx.medicationName}`,
+            detail: `Take ${slot.rx.dosage} (${slot.minutesFromNow <= 0 ? 'due now' : `in ${slot.minutesFromNow} min`}).`,
+            timestampLabel: `Today · ${formatTimeDisplay(slot.scheduledTime)}`,
+            rxId: slot.rx.rxId,
+          });
+        }
+      }
+      for (const req of refillRequests) {
+        if (req.status !== 'pending') {
+          items.push({
+            id: `refill_${req.reqId}`,
+            kind: 'refill',
+            title: `Refill ${req.status}: ${req.medicationName}`,
+            detail: req.pharmacistNote || `Refill request for ${req.rxNumber} was ${req.status}.`,
+            timestampLabel: req.rxNumber,
+            rxId: req.rxId,
+          });
+        }
+      }
+    } else {
+      for (const req of refillRequests) {
+        if (req.status === 'pending') {
+          items.push({
+            id: `prefill_${req.reqId}`,
+            kind: 'refill',
+            title: `Pending refill: ${req.medicationName}`,
+            detail: `${req.patientName} requested a refill on ${req.rxNumber}.`,
+            timestampLabel: 'Action needed',
+            rxId: req.rxId,
+          });
+        }
+      }
+      for (const rx of prescriptions) {
+        if (rx.status === 'active' && rx.dosesMissed > 0) {
+          items.push({
+            id: `pmiss_${rx.rxId}`,
+            kind: 'missed',
+            title: `Missed doses: ${rx.patientName}`,
+            detail: `${rx.dosesMissed} missed dose(s) logged on ${rx.medicationName} (${rx.rxNumber}).`,
+            timestampLabel: 'Adherence alert',
+            rxId: rx.rxId,
+          });
+        }
+      }
+    }
+
+    return items;
+  }, [workspaceMode, todaySlots, refillRequests, prescriptions]);
+
+  // Optional browser notification + gentle chime dispatch for newly due/overdue doses
+  useEffect(() => {
+    if (!profile?.notificationsEnabled || workspaceMode !== 'patient') {
+      return;
+    }
+    for (const slot of todaySlots) {
+      if (
+        (slot.status === 'due_soon' || slot.status === 'overdue') &&
+        !notifiedSlotsRef.current.has(slot.slotKey)
+      ) {
+        notifiedSlotsRef.current.add(slot.slotKey);
+        playGentleReminderChime();
+        if (notifPermission === 'granted') {
+          try {
+            new Notification(`Pharmamate: ${slot.rx.medicationName}`, {
+              body: `${slot.rx.dosage} scheduled for ${formatTimeDisplay(slot.scheduledTime)}.`,
+            });
+          } catch {
+            // Ignore browser notification exceptions in restricted iframes
+          }
+        }
+      }
+    }
+  }, [todaySlots, profile?.notificationsEnabled, notifPermission, workspaceMode]);
+
+  // Detect existing Web Push subscription & listen for notification click messages from SW
+  useEffect(() => {
+    let active = true;
+    void getCurrentPushEndpoint().then((endpoint) => {
+      if (!active) return;
+      pushEndpointRef.current = endpoint;
+      setPushActive(Boolean(endpoint));
+    });
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string } | undefined;
+      if (data?.type === 'PHARMAMATE_NOTIFICATION_CLICK') {
+        setPatientTab('schedule');
+      }
+    };
+
+    navigator.serviceWorker?.addEventListener('message', handleSwMessage);
+    return () => {
+      active = false;
+      navigator.serviceWorker?.removeEventListener('message', handleSwMessage);
+    };
+  }, [uid]);
+
+  // Keep server-side dose reminder scheduler synced with active prescriptions
+  const activeScheduleSignature = useMemo(
+    () =>
+      prescriptions
+        .filter((r) => r.status === 'active')
+        .map((r) => `${r.rxId}:${(r.timesOfDay || []).join(',')}:${r.startDate}:${r.endDate}`)
+        .sort()
+        .join('|'),
+    [prescriptions],
+  );
+
+  useEffect(() => {
+    if (
+      workspaceMode !== 'patient' ||
+      !profile?.uid ||
+      !profile.notificationsEnabled ||
+      notifPermission !== 'granted' ||
+      !pushActive
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void syncPushSchedules(profile.uid, prescriptions, pushEndpointRef.current);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [workspaceMode, profile?.uid, profile?.notificationsEnabled, notifPermission, pushActive, activeScheduleSignature, prescriptions]);
+
+  const handleSignIn = async () => {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      if (!message.includes('popup-closed-by-user')) {
+        setAuthError('Sign-in was blocked or failed. Please allow popups and try again.');
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+    setRoleError(null);
+    setMessageRx(null);
+    setCallTarget(null);
+    setNotificationsOpen(false);
+    setSettingsOpen(false);
+  };
+
+  const handleAssignPermanentRole = async (mode: WorkspaceMode) => {
+    if (!firebaseUser || savingRole) return;
+    setSavingRole(true);
+    setRoleError(null);
+    try {
+      if (!profile) {
+        const created = await ensureUserProfile(firebaseUser, mode);
+        setProfile(created);
+      } else {
+        await updateUserProfile(profile.uid, profile.careCode, {
+          preferredWorkspace: mode,
+          roleLocked: true,
+        });
+        setProfile({ ...profile, preferredWorkspace: mode, roleLocked: true });
+      }
+    } catch {
+      setRoleError('Could not save your account type. Please try again.');
+    } finally {
+      setSavingRole(false);
+    }
+  };
+
+  const handleOpenCallPharmacist = (rx: Prescription | null) => {
+    const fallbackRx = rx ?? prescriptions.find((r) => Boolean(r.pharmacistPhone)) ?? prescriptions[0] ?? null;
+    if (!fallbackRx) {
+      setCallTarget({
+        name: 'Your Pharmacy',
+        roleLabel: 'Direct Phone Call',
+        subtitle: 'Add a pharmacy number or link a prescription to call your pharmacist in one tap.',
+        phone: profile?.phoneNumber ?? '',
+      });
+      return;
+    }
+    setCallTarget({
+      name: fallbackRx.pharmacistName,
+      roleLabel: fallbackRx.pharmacyName || 'Pharmacist',
+      subtitle: `Calling about ${fallbackRx.medicationName} (${fallbackRx.dosage})`,
+      phone: fallbackRx.pharmacistPhone ?? '',
+      onMessageInstead: () => setMessageRx(fallbackRx),
+    });
+  };
+
+  const handleOpenCallPatient = (rx: Prescription) => {
+    setCallTarget({
+      name: rx.patientName,
+      roleLabel: `Patient · ${rx.patientCareCode}`,
+      subtitle: `Calling about ${rx.medicationName} (${rx.dosage}, ${rx.rxNumber})`,
+      phone: rx.patientPhone ?? '',
+      onMessageInstead: () => setMessageRx(rx),
+    });
+  };
+
+  const handleEnableBrowserNotifications = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window) || !profile) return;
+    try {
+      const permission = await Notification.requestPermission();
+      setNotifPermission(permission);
+      if (permission === 'granted') {
+        await updateUserProfile(profile.uid, profile.careCode, { notificationsEnabled: true });
+        setProfile({ ...profile, notificationsEnabled: true });
+        const subResult = await subscribeToWebPush(profile, prescriptions);
+        if (subResult.ok) {
+          pushEndpointRef.current = subResult.endpoint;
+          setPushActive(true);
+          showToast('Background medication reminders are now active on this device.');
+        } else {
+          showToast(subResult.error || 'In-app reminders enabled.');
+        }
+      } else {
+        showToast('Please allow notifications in your browser settings to receive alerts.');
+      }
+    } catch {
+      showToast('Unable to enable browser notifications in this window.');
+    }
+  };
+
+  const handleSendTestPush = async () => {
+    if (!profile) return;
+    if (!pushActive) {
+      const subResult = await subscribeToWebPush(profile, prescriptions);
+      if (!subResult.ok) {
+        showToast(subResult.error || 'Turn on reminders first to send a test alert.');
+        return;
+      }
+      pushEndpointRef.current = subResult.endpoint;
+      setPushActive(true);
+    }
+    const result = await sendTestWebPush(profile.uid, pushEndpointRef.current);
+    if (result.ok) {
+      showToast('Test alert sent! Check your device notification tray.');
+    } else {
+      showToast(result.error || 'Could not send test alert.');
+    }
+  };
+
+  const handleLoadSamples = async () => {
+    if (!profile || loadingSamples) return;
+    setLoadingSamples(true);
+    try {
+      await loadSamplePrescriptions(profile);
+      showToast('Sample prescriptions loaded into your schedule.');
+    } catch {
+      showToast('Could not load sample prescriptions. Please try again.');
+    } finally {
+      setLoadingSamples(false);
+    }
+  };
+
+  const handleSelectNotification = (notif: AppNotification) => {
+    if (workspaceMode === 'patient') {
+      if (notif.kind === 'missed' || notif.kind === 'due_soon') {
+        setPatientTab('schedule');
+      } else {
+        setPatientTab('prescriptions');
+      }
+    } else {
+      if (notif.kind === 'refill') {
+        setPharmacistTab('refills');
+      } else {
+        setPharmacistTab('prescriptions');
+      }
+    }
+  };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#F7F9FA] flex items-center justify-center">
+        <div className="text-center space-y-2">
+          <p className="font-display text-lg font-bold text-[#0F172A]">Pharmamate</p>
+          <p className="text-xs text-[#64748B]">Loading workspace...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!firebaseUser) {
+    return (
+      <LandingPage
+        onSignIn={handleSignIn}
+        signingIn={signingIn}
+        authError={authError}
+      />
+    );
+  }
+
+  // One-time role setup for new accounts (or legacy accounts not yet locked to one role)
+  if (!profile || !profile.roleLocked) {
+    const displayName =
+      profile?.displayName ||
+      firebaseUser.displayName ||
+      firebaseUser.email?.split('@')[0] ||
+      'Member';
+    return (
+      <WorkspaceSelector
+        displayName={displayName}
+        onSelect={handleAssignPermanentRole}
+        onSignOut={handleSignOut}
+        saving={savingRole}
+        error={roleError}
+      />
+    );
+  }
+
+  const primaryPharmacistRx =
+    prescriptions.find((r) => r.status === 'active' && Boolean(r.pharmacistPhone)) ??
+    prescriptions.find((r) => r.status === 'active') ??
+    prescriptions[0] ??
+    null;
+
+  const sharedOverlays = (
+    <>
+      <CallModal
+        target={callTarget}
+        onClose={() => setCallTarget(null)}
+        onOpenProfile={() => setSettingsOpen(true)}
+      />
+
+      <MessageDrawer
+        rx={messageRx}
+        profile={profile}
+        workspaceMode={workspaceMode}
+        onClose={() => setMessageRx(null)}
+      />
+
+      <NotificationDrawer
+        open={notificationsOpen}
+        notifications={notifications}
+        browserNotifPermission={notifPermission}
+        notificationsEnabled={profile.notificationsEnabled}
+        pushActive={pushActive}
+        onEnableNotifications={handleEnableBrowserNotifications}
+        onSendTestPush={handleSendTestPush}
+        onSelectNotification={handleSelectNotification}
+        onClose={() => setNotificationsOpen(false)}
+      />
+
+      <ProfileSettingsModal
+        open={settingsOpen}
+        profile={profile}
+        onUpdated={(updates) => setProfile((prev) => (prev ? { ...prev, ...updates } : prev))}
+        onClose={() => setSettingsOpen(false)}
+      />
+
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-24 lg:bottom-5 right-5 z-50 bg-[#0F172A] text-white px-4 py-3 rounded-xl shadow-lg text-sm flex items-center gap-2 max-w-sm no-print"
+        >
+          <CheckCircle2 className="w-4 h-4 text-[#2DD4BF] shrink-0" />
+          <span>{toast}</span>
+        </div>
+      )}
+    </>
+  );
+
+  // Dedicated, simplified elder-friendly Patient Home (No sidebar!)
+  if (workspaceMode === 'patient') {
+    return (
+      <>
+        <OfflineIndicator />
+        <PatientWorkspace
+          profile={profile}
+          activeTab={patientTab}
+          onSelectTab={setPatientTab}
+          notificationCount={notifications.length}
+          primaryPharmacistRx={primaryPharmacistRx}
+          onOpenNotifications={() => setNotificationsOpen(true)}
+          onOpenProfile={() => setSettingsOpen(true)}
+          onSignOut={handleSignOut}
+          onCallPharmacist={handleOpenCallPharmacist}
+        >
+          {patientTab === 'schedule' && (
+            <TodayScheduleView
+              prescriptions={prescriptions}
+              logsByRx={logsByRx}
+              loading={prescriptionsLoading}
+              onOpenMessages={(rx) => setMessageRx(rx)}
+              onCallPharmacist={handleOpenCallPharmacist}
+              onLoadSamples={handleLoadSamples}
+              loadingSamples={loadingSamples}
+              notificationsEnabled={profile.notificationsEnabled}
+              notifPermission={notifPermission}
+              onEnableReminders={handleEnableBrowserNotifications}
+            />
+          )}
+
+          {patientTab === 'prescriptions' && (
+            <MyPrescriptionsView
+              profile={profile}
+              prescriptions={prescriptions}
+              refillRequests={refillRequests}
+              onOpenMessages={(rx) => setMessageRx(rx)}
+              onCallPharmacist={handleOpenCallPharmacist}
+            />
+          )}
+
+          {patientTab === 'assistant' && (
+            <HealthAssistantView
+              profile={profile}
+              prescriptions={prescriptions}
+              onCallPharmacist={handleOpenCallPharmacist}
+            />
+          )}
+
+          {patientTab === 'history' && (
+            <HistoryAdherenceView prescriptions={prescriptions} logsByRx={logsByRx} />
+          )}
+
+          {patientTab === 'help' && (
+            <PatientHelpView
+              profile={profile}
+              prescriptions={prescriptions}
+              notificationsEnabled={profile.notificationsEnabled}
+              browserNotifPermission={notifPermission}
+              pushActive={pushActive}
+              onEnableNotifications={handleEnableBrowserNotifications}
+              onSendTestPush={handleSendTestPush}
+              onCallPharmacist={handleOpenCallPharmacist}
+              onOpenMessages={(rx) => setMessageRx(rx)}
+              onOpenProfile={() => setSettingsOpen(true)}
+              onSignOut={handleSignOut}
+            />
+          )}
+        </PatientWorkspace>
+        {sharedOverlays}
+      </>
+    );
+  }
+
+  // Dedicated clinical Pharmacist Console (Structured 260px sidebar)
+  const pharmacistNavItems: {
+    id: PharmacistTab;
+    label: string;
+    shortLabel: string;
+    icon: typeof LayoutDashboard;
+    count?: number;
+  }[] = [
+    { id: 'overview', label: 'Overview', shortLabel: 'Home', icon: LayoutDashboard },
+    { id: 'issue', label: 'Issue Prescription', shortLabel: 'New Rx', icon: FilePlus2 },
+    { id: 'prescriptions', label: 'Prescriptions', shortLabel: 'Meds', icon: ClipboardList },
+    {
+      id: 'refills',
+      label: 'Refill Requests',
+      shortLabel: 'Refills',
+      icon: RefreshCw,
+      count: refillRequests.filter((r) => r.status === 'pending').length || undefined,
+    },
+    { id: 'messages', label: 'Messages', shortLabel: 'Chat', icon: MessageSquare },
+  ];
+
+  const activeBreadcrumb = `Pharmacist Console / ${
+    pharmacistNavItems.find((n) => n.id === pharmacistTab)?.label ?? ''
+  }`;
+
+  const sidebarContent = (
+    <div className="flex flex-col h-full">
+      <div className="h-16 px-5 border-b border-[#E2E8F0] flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2.5">
+          <img
+            src={`${import.meta.env.BASE_URL}icon.svg`}
+            alt="Pharmamate"
+            className="w-8 h-8 rounded-lg shrink-0"
+          />
+          <div>
+            <span className="font-display text-base font-bold tracking-tight text-[#0F172A] block leading-none">
+              Pharmamate
+            </span>
+            <span className="text-[11px] font-medium text-[#0F766E]">Pharmacist Console</span>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setMobileNavOpen(false)}
+          aria-label="Close navigation"
+          className="lg:hidden p-1.5 text-[#475569] hover:text-[#0F172A] rounded-lg cursor-pointer"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Clinical Sidebar Navigation */}
+      <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+        {pharmacistNavItems.map((item) => {
+          const Icon = item.icon;
+          const active = pharmacistTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setPharmacistTab(item.id);
+                setMobileNavOpen(false);
+              }}
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                active
+                  ? 'bg-[#F0FDFA] text-[#0F766E]'
+                  : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
+              }`}
+            >
+              <span className="flex items-center gap-3">
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{item.label}</span>
+              </span>
+              {item.count ? (
+                <span className="font-mono text-xs text-[#B45309] tabular-nums">
+                  {item.count}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Account Footer */}
+      <div className="p-4 border-t border-[#E2E8F0] space-y-3 shrink-0">
+        <div className="px-1">
+          <p className="text-sm font-medium text-[#0F172A] truncate">{profile.displayName}</p>
+          <p className="text-[11px] text-[#64748B] truncate mt-0.5">
+            {profile.pharmacyName || 'Licensed Pharmacist'}
+          </p>
+        </div>
+
+        <PWAInstallButton variant="compact" className="w-full" />
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsOpen(true);
+              setMobileNavOpen(false);
+            }}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-[#F8FAFC] border border-[#E2E8F0] hover:bg-[#F1F5F9] rounded-lg transition-colors cursor-pointer"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span>Profile</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            aria-label="Sign out"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#475569] hover:text-[#B91C1C] hover:bg-red-50 border border-[#E2E8F0] rounded-lg transition-colors cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Sign out</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#F7F9FA] text-[#0F172A] flex flex-col">
+      <OfflineIndicator />
+      <div className="flex-1 flex min-w-0">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex w-64 bg-white border-r border-[#E2E8F0] flex-col shrink-0 sticky top-0 h-screen no-print">
+        {sidebarContent}
+      </aside>
+
+      {/* Mobile Drawer Sidebar */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex no-print">
+          <div
+            className="absolute inset-0 bg-[#0F172A]/30"
+            onClick={() => setMobileNavOpen(false)}
+            aria-hidden="true"
+          />
+          <aside className="relative w-72 max-w-[85vw] bg-white h-dvh pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] border-r border-[#E2E8F0] shadow-xl">
+            {sidebarContent}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Shell */}
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-[#E2E8F0] pt-[env(safe-area-inset-top)] no-print">
+          <div className="h-14 sm:h-16 px-3 sm:px-4 lg:px-8 flex items-center justify-between gap-2 sm:gap-4">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(true)}
+                aria-label="Open navigation"
+                className="lg:hidden h-10 w-10 inline-flex items-center justify-center text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-xl cursor-pointer shrink-0"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+              <img
+                src={`${import.meta.env.BASE_URL}icon.svg`}
+                alt="Pharmamate"
+                className="lg:hidden w-7 h-7 rounded-lg shrink-0"
+              />
+              <p className="text-sm font-semibold sm:font-medium text-[#0F172A] sm:text-[#475569] truncate">
+                <span className="lg:hidden">
+                  {pharmacistNavItems.find((n) => n.id === pharmacistTab)?.label ?? 'Overview'}
+                </span>
+                <span className="hidden lg:inline">{activeBreadcrumb}</span>
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setNotificationsOpen(true)}
+                aria-label="Open alerts and reminders"
+                className="h-10 min-w-10 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 text-xs font-medium text-[#0F172A] bg-white border border-[#E2E8F0] hover:bg-[#F8FAFC] rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Bell className="w-4 h-4 text-[#475569]" />
+                <span className="hidden sm:inline">Alerts</span>
+                {notifications.length > 0 && (
+                  <span className="font-mono text-[#B91C1C] font-semibold tabular-nums">
+                    {notifications.length}
+                  </span>
+                )}
+              </button>
+
+              {pharmacistTab !== 'issue' && (
+                <button
+                  type="button"
+                  onClick={() => setPharmacistTab('issue')}
+                  className="h-10 px-3 sm:px-3.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <span className="sm:hidden">New Rx</span>
+                  <span className="hidden sm:inline">New Prescription</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </header>
+
+        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-[1200px] w-full mx-auto">
+          {pharmacistTab === 'overview' && (
+            <PharmacistOverviewView
+              prescriptions={prescriptions}
+              refillRequests={refillRequests}
+              onGoToIssue={() => setPharmacistTab('issue')}
+              onGoToRefills={() => setPharmacistTab('refills')}
+              onGoToPrescriptions={() => setPharmacistTab('prescriptions')}
+              onOpenMessages={(rx) => setMessageRx(rx)}
+              onCallPatient={handleOpenCallPatient}
+            />
+          )}
+
+          {pharmacistTab === 'issue' && (
+            <IssuePrescriptionView
+              profile={profile}
+              onIssued={(_rxId, medName) => {
+                showToast(`${medName} prescription issued successfully.`);
+                setPharmacistTab('prescriptions');
+              }}
+            />
+          )}
+
+          {pharmacistTab === 'prescriptions' && (
+            <PrescriptionsTableView
+              prescriptions={prescriptions}
+              onOpenMessages={(rx) => setMessageRx(rx)}
+              onCallPatient={handleOpenCallPatient}
+              onGoToIssue={() => setPharmacistTab('issue')}
+            />
+          )}
+
+          {pharmacistTab === 'refills' && (
+            <RefillRequestsView requests={refillRequests} />
+          )}
+
+          {pharmacistTab === 'messages' && (
+            <MessagesInboxView
+              profile={profile}
+              workspaceMode="pharmacist"
+              prescriptions={prescriptions}
+              onOpenThread={(rx) => setMessageRx(rx)}
+              onCall={handleOpenCallPatient}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Navigation Bar for Pharmacist Console */}
+      <nav
+        aria-label="Pharmacist navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#E2E8F0] pb-[env(safe-area-inset-bottom)] no-print"
+      >
+        <div className="px-1 h-16 grid grid-cols-5 gap-0.5 items-center">
+          {pharmacistNavItems.map((item) => {
+            const Icon = item.icon;
+            const active = pharmacistTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setPharmacistTab(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`relative h-13 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer min-w-0 ${
+                  active
+                    ? 'bg-[#F0FDFA] text-[#0F766E]'
+                    : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
+                }`}
+              >
+                <Icon className="w-5 h-5 shrink-0" />
+                {item.count ? (
+                  <span className="absolute top-1 right-2 min-w-4 h-4 px-1 rounded-full bg-[#F59E0B] text-white font-mono text-[10px] font-bold flex items-center justify-center tabular-nums">
+                    {item.count}
+                  </span>
+                ) : null}
+                <span className="text-[11px] font-semibold leading-none whitespace-nowrap truncate max-w-full px-0.5">
+                  {item.shortLabel}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      </div>
+      {sharedOverlays}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <PharmamateWorkspace />
+    </ErrorBoundary>
+  );
+}

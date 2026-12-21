@@ -1,0 +1,564 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private authenticated user profile storing PII and workspace preferences. Strictly accessible only by the owner or an admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 150
+        },
+        "pharmacyName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "licenseNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "phoneNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "careCode": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^CRX-[A-Z0-9]{6}$"
+        },
+        "preferredWorkspace": {
+          "type": "string",
+          "enum": ["patient", "pharmacist"]
+        },
+        "roleLocked": {
+          "type": "boolean"
+        },
+        "notificationsEnabled": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "pharmacyName",
+        "licenseNumber",
+        "careCode",
+        "preferredWorkspace",
+        "notificationsEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CareCodeRecord": {
+      "title": "Care Code Lookup",
+      "description": "Non-PII exact-match lookup mapping a patient Care Code to their patient UID and abbreviated display label. List queries are forbidden.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^CRX-[A-Z0-9]{6}$"
+        },
+        "patientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "patientId", "displayLabel", "createdAt", "updatedAt"]
+    },
+    "Prescription": {
+      "title": "Digital Prescription",
+      "description": "A prescription issued by a pharmacist to a specific patient, including medication details, dosing schedule parameters, safety warnings, refills, and adherence counters.",
+      "type": "object",
+      "properties": {
+        "rxId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rxNumber": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^RX-[A-Z0-9\\-]+$"
+        },
+        "pharmacistId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pharmacistName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "pharmacyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "pharmacistPhone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "patientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "patientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "patientPhone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "patientCareCode": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^CRX-[A-Z0-9]{6}$"
+        },
+        "medicationName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "genericName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "dosage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "form": {
+          "type": "string",
+          "enum": ["tablet", "capsule", "liquid", "inhaler", "injection", "drops", "patch", "cream"]
+        },
+        "frequency": {
+          "type": "string",
+          "enum": [
+            "once_daily",
+            "twice_daily",
+            "three_times_daily",
+            "four_times_daily",
+            "every_12_hours",
+            "every_8_hours",
+            "as_needed",
+            "weekly"
+          ]
+        },
+        "timesOfDay": {
+          "type": "array",
+          "description": "Up to 4 scheduled HH:MM 24-hour times per day."
+        },
+        "durationDays": {
+          "type": "integer"
+        },
+        "startDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "endDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "withFood": {
+          "type": "string",
+          "enum": ["with_food", "empty_stomach", "before_bed", "anytime"]
+        },
+        "instructions": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 600
+        },
+        "warnings": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "refillsTotal": {
+          "type": "integer"
+        },
+        "refillsUsed": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "paused", "completed", "discontinued"]
+        },
+        "totalDoses": {
+          "type": "integer"
+        },
+        "dosesTaken": {
+          "type": "integer"
+        },
+        "dosesMissed": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "rxId",
+        "rxNumber",
+        "pharmacistId",
+        "pharmacistName",
+        "pharmacyName",
+        "patientId",
+        "patientName",
+        "patientCareCode",
+        "medicationName",
+        "genericName",
+        "dosage",
+        "form",
+        "frequency",
+        "timesOfDay",
+        "durationDays",
+        "startDate",
+        "endDate",
+        "withFood",
+        "instructions",
+        "warnings",
+        "refillsTotal",
+        "refillsUsed",
+        "status",
+        "totalDoses",
+        "dosesTaken",
+        "dosesMissed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DoseLog": {
+      "title": "Dose Log Entry",
+      "description": "Recorded status (taken, missed, skipped) for a single scheduled medication dose under a prescription.",
+      "type": "object",
+      "properties": {
+        "doseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rxId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "patientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pharmacistId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "medicationName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "dosage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "scheduledDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "scheduledTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["taken", "missed", "skipped"]
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "recordedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "doseId",
+        "rxId",
+        "patientId",
+        "pharmacistId",
+        "medicationName",
+        "dosage",
+        "scheduledDate",
+        "scheduledTime",
+        "status",
+        "note",
+        "recordedAt",
+        "updatedAt"
+      ]
+    },
+    "RxMessage": {
+      "title": "Prescription Message",
+      "description": "A direct communication message between pharmacist and patient scoped to a specific prescription.",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rxId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": ["patient", "pharmacist"]
+        },
+        "patientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pharmacistId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "isRead": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "messageId",
+        "rxId",
+        "senderId",
+        "senderName",
+        "senderRole",
+        "patientId",
+        "pharmacistId",
+        "body",
+        "isRead",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RefillRequest": {
+      "title": "Refill Request",
+      "description": "Patient request to refill an existing prescription, reviewed and approved or declined by the prescribing pharmacist.",
+      "type": "object",
+      "properties": {
+        "reqId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rxId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rxNumber": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^RX-[A-Z0-9\\-]+$"
+        },
+        "medicationName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "patientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "patientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "pharmacistId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "declined"]
+        },
+        "patientNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "pharmacistNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "reqId",
+        "rxId",
+        "rxNumber",
+        "medicationName",
+        "patientId",
+        "patientName",
+        "pharmacistId",
+        "status",
+        "patientNote",
+        "pharmacistNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Private user account profile containing PII (email) and workspace preferences."
+    },
+    "/careCodes/{code}": {
+      "schema": { "$ref": "CareCodeRecord" },
+      "description": "Exact-match non-PII Care Code lookup for pharmacists issuing prescriptions to patients."
+    },
+    "/prescriptions/{rxId}": {
+      "schema": { "$ref": "Prescription" },
+      "description": "Digital prescriptions linking a prescribing pharmacist and a patient."
+    },
+    "/prescriptions/{rxId}/doses/{doseId}": {
+      "schema": { "$ref": "DoseLog" },
+      "description": "Recorded dose adherence entries for each scheduled dose time."
+    },
+    "/prescriptions/{rxId}/messages/{messageId}": {
+      "schema": { "$ref": "RxMessage" },
+      "description": "Direct pharmacist-patient message threads scoped to a prescription."
+    },
+    "/refillRequests/{reqId}": {
+      "schema": { "$ref": "RefillRequest" },
+      "description": "Refill requests submitted by patients and resolved by their prescribing pharmacist."
+    }
+  }
+}
