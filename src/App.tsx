@@ -405,6 +405,7 @@ function PharmamateWorkspace() {
         email: email.trim(),
         password,
         options: {
+          emailRedirectTo: `${window.location.origin}${import.meta.env.BASE_URL}`,
           data: {
             full_name: cleanName || email.trim().split('@')[0] || 'Member',
           },
