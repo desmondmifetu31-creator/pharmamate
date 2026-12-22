@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { Download, MoreVertical, PlusSquare, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
@@ -22,6 +23,139 @@ export function PWAInstallButton({ variant = 'compact', className = '' }: PWAIns
     : isAndroid
       ? 'Install Pharmamate on Android'
       : 'Install Pharmamate App';
+
+  const modal = showIOSGuide ? (
+    <div
+      className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-[#0F172A]/55 backdrop-blur-xs"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) setShowIOSGuide(false);
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="install-guide-title"
+        className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-2xl sm:rounded-3xl border border-[#E2E8F0] shadow-2xl p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-4 sm:space-y-5"
+      >
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h3 id="install-guide-title" className="font-display text-xl font-bold text-[#0F172A]">
+              {modalTitle}
+            </h3>
+            <p className="text-sm text-[#475569] mt-1">
+              Follow these quick steps to put Pharmamate on your home screen.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowIOSGuide(false)}
+            aria-label="Close instructions"
+            className="p-2 text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-xl cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {isIOS ? (
+          <ol className="space-y-3 text-base text-[#0F172A]">
+            <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
+              <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
+                1
+              </span>
+              <span className="flex-1">
+                Tap the{' '}
+                <strong className="inline-flex items-center gap-1">
+                  Share <Share className="w-4 h-4 text-[#0F766E]" />
+                </strong>{' '}
+                button at the bottom of Safari.
+              </span>
+            </li>
+            <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
+              <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
+                2
+              </span>
+              <span className="flex-1">
+                Scroll down and tap{' '}
+                <strong className="inline-flex items-center gap-1">
+                  Add to Home Screen <PlusSquare className="w-4 h-4 text-[#0F766E]" />
+                </strong>
+                .
+              </span>
+            </li>
+            <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
+              <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
+                3
+              </span>
+              <span className="flex-1">
+                Open <strong>Pharmamate</strong> from your Home Screen and tap{' '}
+                <strong>Turn On Reminders</strong>.
+              </span>
+            </li>
+          </ol>
+        ) : isAndroid ? (
+          <ol className="space-y-3 text-base text-[#0F172A]">
+            <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
+              <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
+                1
+              </span>
+              <span className="flex-1">
+                If you opened this inside WhatsApp or another app, choose{' '}
+                <strong>Open in Chrome</strong> first.
+              </span>
+            </li>
+            <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
+              <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
+                2
+              </span>
+              <span className="flex-1">
+                Tap the{' '}
+                <strong className="inline-flex items-center gap-1">
+                  menu <MoreVertical className="w-4 h-4 text-[#0F766E]" />
+                </strong>{' '}
+                at the top right of Chrome.
+              </span>
+            </li>
+            <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
+              <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
+                3
+              </span>
+              <span className="flex-1">
+                Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.
+              </span>
+            </li>
+          </ol>
+        ) : (
+          <ol className="space-y-3 text-base text-[#0F172A]">
+            <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
+              <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
+                1
+              </span>
+              <span className="flex-1">
+                Open this link in <strong>Chrome</strong> or <strong>Edge</strong>.
+              </span>
+            </li>
+            <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
+              <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
+                2
+              </span>
+              <span className="flex-1">
+                Click the <strong>Install</strong> icon at the right edge of the address bar (or
+                the browser menu → <strong>Save and share → Install</strong>).
+              </span>
+            </li>
+          </ol>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setShowIOSGuide(false)}
+          className="w-full h-12 rounded-2xl bg-[#0F766E] hover:bg-[#115E59] text-white text-base font-semibold transition-colors cursor-pointer"
+        >
+          Got It
+        </button>
+      </div>
+    </div>
+  ) : null;
 
   return (
     <>
@@ -74,133 +208,7 @@ export function PWAInstallButton({ variant = 'compact', className = '' }: PWAIns
         </button>
       )}
 
-      {showIOSGuide && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/45 backdrop-blur-xs">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="install-guide-title"
-            className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-2xl sm:rounded-3xl border border-[#E2E8F0] shadow-2xl p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-4 sm:space-y-5"
-          >
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h3 id="install-guide-title" className="font-display text-xl font-bold text-[#0F172A]">
-                  {modalTitle}
-                </h3>
-                <p className="text-sm text-[#475569] mt-1">
-                  Follow these quick steps to put Pharmamate on your home screen.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowIOSGuide(false)}
-                aria-label="Close instructions"
-                className="p-2 text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-xl cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {isIOS ? (
-              <ol className="space-y-3 text-base text-[#0F172A]">
-                <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                  <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
-                    1
-                  </span>
-                  <span className="flex-1">
-                    Tap the{' '}
-                    <strong className="inline-flex items-center gap-1">
-                      Share <Share className="w-4 h-4 text-[#0F766E]" />
-                    </strong>{' '}
-                    button at the bottom of Safari.
-                  </span>
-                </li>
-                <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                  <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
-                    2
-                  </span>
-                  <span className="flex-1">
-                    Scroll down and tap{' '}
-                    <strong className="inline-flex items-center gap-1">
-                      Add to Home Screen <PlusSquare className="w-4 h-4 text-[#0F766E]" />
-                    </strong>
-                    .
-                  </span>
-                </li>
-                <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                  <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
-                    3
-                  </span>
-                  <span className="flex-1">
-                    Open <strong>Pharmamate</strong> from your Home Screen and tap{' '}
-                    <strong>Turn On Reminders</strong>.
-                  </span>
-                </li>
-              </ol>
-            ) : isAndroid ? (
-              <ol className="space-y-3 text-base text-[#0F172A]">
-                <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                  <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
-                    1
-                  </span>
-                  <span className="flex-1">
-                    If you opened this inside WhatsApp or another app, choose{' '}
-                    <strong>Open in Chrome</strong> first.
-                  </span>
-                </li>
-                <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                  <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
-                    2
-                  </span>
-                  <span className="flex-1">
-                    Tap the{' '}
-                    <strong className="inline-flex items-center gap-1">
-                      menu <MoreVertical className="w-4 h-4 text-[#0F766E]" />
-                    </strong>{' '}
-                    at the top right of Chrome.
-                  </span>
-                </li>
-                <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                  <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
-                    3
-                  </span>
-                  <span className="flex-1">
-                    Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.
-                  </span>
-                </li>
-              </ol>
-            ) : (
-              <ol className="space-y-3 text-base text-[#0F172A]">
-                <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                  <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
-                    1
-                  </span>
-                  <span className="flex-1">
-                    Open this link in <strong>Chrome</strong> or <strong>Edge</strong>.
-                  </span>
-                </li>
-                <li className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                  <span className="w-7 h-7 rounded-full bg-[#0F766E] text-white text-sm font-bold flex items-center justify-center shrink-0">
-                    2
-                  </span>
-                  <span className="flex-1">
-                    Click the <strong>Install</strong> icon at the right edge of the address bar (or
-                    the browser menu → <strong>Save and share → Install</strong>).
-                  </span>
-                </li>
-              </ol>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setShowIOSGuide(false)}
-              className="w-full h-12 rounded-2xl bg-[#0F766E] hover:bg-[#115E59] text-white text-base font-semibold transition-colors cursor-pointer"
-            >
-              Got It
-            </button>
-          </div>
-        </div>
-      )}
+      {modal && typeof document !== 'undefined' ? createPortal(modal, document.body) : null}
     </>
   );
 }
