@@ -373,7 +373,7 @@ function PharmamateWorkspace() {
     setAuthNotice(null);
     try {
       const { error } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
+        email: email.trim().toLowerCase(),
         password,
       });
       if (error) {
@@ -401,13 +401,14 @@ function PharmamateWorkspace() {
     setAuthNotice(null);
     try {
       const cleanName = fullName.trim();
+      const cleanEmail = email.trim().toLowerCase();
       const { data, error } = await supabase.auth.signUp({
-        email: email.trim(),
+        email: cleanEmail,
         password,
         options: {
           emailRedirectTo: `${window.location.origin}${import.meta.env.BASE_URL}`,
           data: {
-            full_name: cleanName || email.trim().split('@')[0] || 'Member',
+            full_name: cleanName || cleanEmail.split('@')[0] || 'Member',
           },
         },
       });

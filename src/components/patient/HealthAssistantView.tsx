@@ -209,12 +209,23 @@ export function HealthAssistantView({
 
     let micStream: MediaStream;
     try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('mediaDevices unavailable');
+      }
       micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch {
+    } catch (err) {
+      console.error('Microphone access failed:', err);
+      const errName = err instanceof DOMException ? err.name : '';
       setVoiceState('idle');
-      setVoiceError(
-        'Microphone access was blocked. Please allow the microphone in your browser, or tap "Type / Read" to chat by text.',
-      );
+      if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+        setVoiceError(
+          'No microphone was found on this device. Please connect one, or tap "Type / Read" to chat by text.',
+        );
+      } else {
+        setVoiceError(
+          'Microphone access was blocked. Please allow the microphone in your browser (or open the published link), or tap "Type / Read" to chat by text.',
+        );
+      }
       return;
     }
 

@@ -1,6 +1,6 @@
 {
   "name": "Pharmamate",
   "description": "Digital medication management platform bridging pharmacists and patients with issued prescriptions, automated dosing schedules, reminders, missed-dose alerts, adherence tracking, and direct care messaging.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
