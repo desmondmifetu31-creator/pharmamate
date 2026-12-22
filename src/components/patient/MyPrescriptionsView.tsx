@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   MessageSquare,
   PhoneCall,
+  Plus,
   RefreshCw,
   Search,
   Square,
@@ -31,6 +32,7 @@ interface MyPrescriptionsViewProps {
   refillRequests: RefillRequest[];
   onOpenMessages: (rx: Prescription) => void;
   onCallPharmacist: (rx: Prescription) => void;
+  onAddMedication: () => void;
 }
 
 const STATUS_LABELS: Record<PrescriptionStatus, { label: string; colorClass: string }> = {
@@ -57,6 +59,7 @@ export function MyPrescriptionsView({
   refillRequests,
   onOpenMessages,
   onCallPharmacist,
+  onAddMedication,
 }: MyPrescriptionsViewProps) {
   const [filter, setFilter] = useState<'all' | 'active' | 'completed'>('all');
   const [queryText, setQueryText] = useState('');
@@ -125,13 +128,23 @@ export function MyPrescriptionsView({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-3xl font-bold tracking-tight text-[#0F172A]">
-          My Medicines
-        </h1>
-        <p className="text-base text-[#475569] mt-1">
-          Clear instructions, refills, and one-tap pharmacist help.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display text-3xl font-bold tracking-tight text-[#0F172A]">
+            My Medicines
+          </h1>
+          <p className="text-base text-[#475569] mt-1">
+            Your prescriptions, daily times, and pharmacist help.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onAddMedication}
+          className="h-12 px-5 inline-flex items-center justify-center gap-2 rounded-2xl bg-[#15803D] hover:bg-[#166534] text-white text-base font-semibold transition-colors self-start sm:self-auto cursor-pointer"
+        >
+          <Plus className="w-5 h-5" />
+          <span>Add Medicine</span>
+        </button>
       </div>
 
       {/* Large Simple Filter & Search */}
@@ -172,12 +185,22 @@ export function MyPrescriptionsView({
       </div>
 
       {filtered.length === 0 ? (
-        <div className="bg-white border-2 border-[#E2E8F0] rounded-3xl p-8 text-center">
-          <p className="text-lg font-bold text-[#0F172A]">No medicines found</p>
-          <p className="text-base text-[#475569] mt-1">
-            Give your Care Code <span className="font-mono font-bold">{profile.careCode}</span> to
-            your pharmacist.
-          </p>
+        <div className="bg-white border-2 border-[#E2E8F0] rounded-3xl p-8 text-center space-y-4">
+          <div>
+            <p className="text-lg font-bold text-[#0F172A]">No medicines found</p>
+            <p className="text-base text-[#475569] mt-1">
+              Add a medicine manually, or give your Care Code{' '}
+              <span className="font-mono font-bold">{profile.careCode}</span> to your pharmacist.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onAddMedication}
+            className="h-12 px-6 inline-flex items-center justify-center gap-2 rounded-2xl bg-[#15803D] hover:bg-[#166534] text-white text-base font-semibold transition-colors cursor-pointer"
+          >
+            <Plus className="w-5 h-5" />
+            <span>Add Medicine</span>
+          </button>
         </div>
       ) : (
         <div className="space-y-4">
@@ -252,11 +275,18 @@ export function MyPrescriptionsView({
                     </div>
                   )}
                   <p className="text-sm text-[#64748B]">
-                    From {rx.pharmacistName} · {rx.pharmacyName}
+                    {rx.pharmacyName === 'Self-added medicine'
+                      ? 'Added by you'
+                      : `From ${rx.pharmacistName} · ${rx.pharmacyName}`}
                   </p>
                 </div>
 
                 {/* Big Friendly Actions */}
+                {rx.pharmacyName === 'Self-added medicine' ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 text-sm text-[#64748B]">
+                    <span>Personal reminder schedule</span>
+                  </div>
+                ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <button
                     type="button"
@@ -293,6 +323,7 @@ export function MyPrescriptionsView({
                     </div>
                   )}
                 </div>
+                )}
 
                 {feedback?.rxId === rx.rxId && (
                   <p

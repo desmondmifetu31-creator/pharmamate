@@ -68,14 +68,14 @@ export function ProfileSettingsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div
-        className="absolute inset-0 bg-[#0F172A]/30"
+        className="absolute inset-0 bg-[#0F172A]/40"
         onClick={onClose}
         aria-hidden="true"
       />
-      <div className="relative w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-white border border-[#E2E8F0] rounded-2xl">
-        <div className="px-6 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
+      <div className="relative w-full max-w-lg max-h-[92dvh] overflow-y-auto bg-white border border-[#E2E8F0] rounded-t-3xl sm:rounded-2xl">
+        <div className="sticky top-0 z-10 bg-white px-5 sm:px-6 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
           <h2 className="font-display text-lg font-semibold text-[#0F172A]">
             Profile &amp; Phone Number
           </h2>
@@ -83,13 +83,13 @@ export function ProfileSettingsModal({
             type="button"
             onClick={onClose}
             aria-label="Close profile settings"
-            className="w-10 h-10 flex items-center justify-center text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-lg transition-colors cursor-pointer"
+            className="w-10 h-10 flex items-center justify-center text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-xl transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-5">
+        <form onSubmit={handleSubmit} className="p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:p-6 space-y-5">
           <div className="flex items-center justify-between text-xs px-4 py-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
             <span className="text-[#64748B]">Account role</span>
             <span
@@ -186,7 +186,7 @@ export function ProfileSettingsModal({
                   value={pharmacyName}
                   onChange={(e) => setPharmacyName(e.target.value)}
                   placeholder="Harborview Pharmacy"
-                  className="w-full rounded-xl border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none"
+                  className="w-full rounded-xl border border-[#CBD5E1] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none"
                 />
               </div>
               <div>
@@ -203,7 +203,7 @@ export function ProfileSettingsModal({
                   value={licenseNumber}
                   onChange={(e) => setLicenseNumber(e.target.value)}
                   placeholder="RPh-482910"
-                  className="w-full rounded-xl border border-[#CBD5E1] px-3 py-2 text-sm font-mono text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none"
+                  className="w-full rounded-xl border border-[#CBD5E1] px-3.5 py-2.5 text-base sm:text-sm font-mono text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none"
                 />
               </div>
             </div>

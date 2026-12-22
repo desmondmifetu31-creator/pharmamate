@@ -7,9 +7,9 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  ClipboardPlus,
   Clock,
   PhoneCall,
+  Plus,
   Square,
   Volume2,
   XCircle,
@@ -43,8 +43,7 @@ interface TodayScheduleViewProps {
   loading: boolean;
   onOpenMessages: (rx: Prescription) => void;
   onCallPharmacist: (rx: Prescription | null) => void;
-  onLoadSamples: () => Promise<void>;
-  loadingSamples: boolean;
+  onAddMedication: () => void;
   notificationsEnabled: boolean;
   notifPermission: NotificationPermission | 'unsupported';
   onEnableReminders: () => Promise<void>;
@@ -81,8 +80,7 @@ export function TodayScheduleView({
   logsByRx,
   loading,
   onCallPharmacist,
-  onLoadSamples,
-  loadingSamples,
+  onAddMedication,
   notificationsEnabled,
   notifPermission,
   onEnableReminders,
@@ -232,18 +230,17 @@ export function TodayScheduleView({
           Your medicines will appear here
         </h1>
         <p className="text-base text-[#475569] leading-relaxed max-w-md mx-auto">
-          When your pharmacist sends a prescription, you will see big, clear reminders right here.
-          Want to try it right now? Load sample medicines below.
+          Add the name of your medicine and the time it was prescribed to start getting clear daily
+          reminders. Prescriptions sent by your pharmacist will also show up here automatically.
         </p>
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 pt-2">
           <button
             type="button"
-            onClick={onLoadSamples}
-            disabled={loadingSamples}
-            className="h-14 px-6 inline-flex items-center justify-center gap-2.5 rounded-2xl bg-[#15803D] hover:bg-[#166534] disabled:opacity-60 text-white text-base font-semibold transition-colors cursor-pointer"
+            onClick={onAddMedication}
+            className="h-14 px-6 inline-flex items-center justify-center gap-2.5 rounded-2xl bg-[#15803D] hover:bg-[#166534] text-white text-base font-semibold transition-colors cursor-pointer"
           >
-            <ClipboardPlus className="w-5 h-5" />
-            <span>{loadingSamples ? 'Loading medicines...' : 'Load Sample Medicines'}</span>
+            <Plus className="w-5 h-5" />
+            <span>Add Medicine</span>
           </button>
         </div>
       </div>
@@ -313,6 +310,14 @@ export function TodayScheduleView({
         </div>
 
         <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onAddMedication}
+            className="col-span-2 sm:col-span-1 h-11 px-4 inline-flex items-center justify-center gap-2 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Plus className="w-4 h-4 shrink-0" />
+            <span>Add Medicine</span>
+          </button>
           <button
             type="button"
             onClick={onEnableReminders}
@@ -603,7 +608,7 @@ export function TodayScheduleView({
               <button
                 type="button"
                 onClick={() => setShowDoneList((prev) => !prev)}
-                className="w-full px-6 py-4 flex items-center justify-between text-left hover:bg-[#F8FAFC] transition-colors cursor-pointer"
+                className="w-full px-4 sm:px-6 py-4 flex items-center justify-between text-left hover:bg-[#F8FAFC] transition-colors cursor-pointer"
               >
                 <span className="font-display text-lg font-bold text-[#0F172A]">
                   Done Today ({doneSlots.length})
@@ -618,7 +623,7 @@ export function TodayScheduleView({
                   {doneSlots.map((slot) => (
                     <div
                       key={slot.slotKey}
-                      className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      className="px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
                       <div>
                         <p className="text-lg font-bold text-[#0F172A]">

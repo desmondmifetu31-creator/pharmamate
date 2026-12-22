@@ -50,6 +50,7 @@ export function PatientHelpView({
   const contacts = useMemo(() => {
     const seen = new Map<string, Prescription>();
     for (const rx of prescriptions) {
+      if (rx.pharmacyName === 'Self-added medicine') continue;
       const key = `${rx.pharmacistId}_${rx.pharmacyName}`;
       const existing = seen.get(key);
       if (!existing || (!existing.pharmacistPhone && rx.pharmacistPhone)) {
@@ -58,6 +59,11 @@ export function PatientHelpView({
     }
     return Array.from(seen.values());
   }, [prescriptions]);
+
+  const pharmacistPrescriptions = useMemo(
+    () => prescriptions.filter((rx) => rx.pharmacyName !== 'Self-added medicine'),
+    [prescriptions],
+  );
 
   const handleCopyCode = async () => {
     try {
@@ -317,7 +323,7 @@ export function PatientHelpView({
       </section>
 
       {/* Recent Medicine Message Threads */}
-      {prescriptions.length > 0 && (
+      {pharmacistPrescriptions.length > 0 && (
         <section className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl overflow-hidden">
           <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[#E2E8F0]">
             <h2 className="font-display text-lg font-bold text-[#0F172A]">
@@ -325,7 +331,7 @@ export function PatientHelpView({
             </h2>
           </div>
           <div className="divide-y divide-[#E2E8F0]">
-            {prescriptions.slice(0, 6).map((rx) => (
+            {pharmacistPrescriptions.slice(0, 6).map((rx) => (
               <div
                 key={rx.rxId}
                 className="px-4 sm:px-6 py-3.5 sm:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"

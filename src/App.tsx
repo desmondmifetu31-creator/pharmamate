@@ -14,10 +14,11 @@ import {
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import {
+  type AddSelfMedicationInput,
   type AuthUserSummary,
+  addSelfManagedMedication,
   ensureUserProfile,
   fetchUserProfile,
-  loadSamplePrescriptions,
   subscribeDoseLogs,
   subscribePrescriptions,
   subscribeRefillRequests,
@@ -49,6 +50,7 @@ import { WorkspaceSelector } from './components/WorkspaceSelector';
 import { PatientWorkspace, type PatientTab } from './components/patient/PatientWorkspace';
 import { PatientHelpView } from './components/patient/PatientHelpView';
 import { HealthAssistantView } from './components/patient/HealthAssistantView';
+import { AddMedicationModal } from './components/patient/AddMedicationModal';
 import { TodayScheduleView } from './components/patient/TodayScheduleView';
 import { MyPrescriptionsView } from './components/patient/MyPrescriptionsView';
 import { HistoryAdherenceView } from './components/patient/HistoryAdherenceView';
@@ -90,7 +92,7 @@ function PharmamateWorkspace() {
   const [callTarget, setCallTarget] = useState<CallTarget | null>(null);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [loadingSamples, setLoadingSamples] = useState(false);
+  const [addMedOpen, setAddMedOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(
@@ -539,17 +541,10 @@ function PharmamateWorkspace() {
     }
   };
 
-  const handleLoadSamples = async () => {
-    if (!profile || loadingSamples) return;
-    setLoadingSamples(true);
-    try {
-      await loadSamplePrescriptions(profile);
-      showToast('Sample prescriptions loaded into your schedule.');
-    } catch {
-      showToast('Could not load sample prescriptions. Please try again.');
-    } finally {
-      setLoadingSamples(false);
-    }
+  const handleAddSelfMedication = async (input: AddSelfMedicationInput) => {
+    if (!profile) return;
+    await addSelfManagedMedication(profile, input);
+    showToast(`${input.medicationName} added to your schedule.`);
   };
 
   const handleSelectNotification = (notif: AppNotification) => {
@@ -653,6 +648,14 @@ function PharmamateWorkspace() {
         onClose={() => setSettingsOpen(false)}
       />
 
+      {workspaceMode === 'patient' && (
+        <AddMedicationModal
+          open={addMedOpen}
+          onClose={() => setAddMedOpen(false)}
+          onSubmit={handleAddSelfMedication}
+        />
+      )}
+
       {toast && (
         <div
           role="status"
@@ -688,8 +691,7 @@ function PharmamateWorkspace() {
               loading={prescriptionsLoading}
               onOpenMessages={(rx) => setMessageRx(rx)}
               onCallPharmacist={handleOpenCallPharmacist}
-              onLoadSamples={handleLoadSamples}
-              loadingSamples={loadingSamples}
+              onAddMedication={() => setAddMedOpen(true)}
               notificationsEnabled={profile.notificationsEnabled}
               notifPermission={notifPermission}
               onEnableReminders={handleEnableBrowserNotifications}
@@ -703,6 +705,7 @@ function PharmamateWorkspace() {
               refillRequests={refillRequests}
               onOpenMessages={(rx) => setMessageRx(rx)}
               onCallPharmacist={handleOpenCallPharmacist}
+              onAddMedication={() => setAddMedOpen(true)}
             />
           )}
 

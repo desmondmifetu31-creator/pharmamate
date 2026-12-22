@@ -18,7 +18,6 @@ import {
 } from '../types/medication';
 import { supabase, toAppTimestamp } from './supabase';
 import {
-  addDaysToDateStr,
   calculateEndDate,
   calculateTotalDoses,
   formatDateISO,
@@ -589,187 +588,96 @@ export async function resolveRefillRequestAtomic(
   notifyLocalChange('prescriptions');
 }
 
+export interface AddSelfMedicationInput {
+  medicationName: string;
+  dosage?: string;
+  timesOfDay: string[];
+  withFood?: FoodInstruction;
+  durationDays?: number;
+  instructions?: string;
+}
+
 /**
- * Explicit user-initiated starter action.
- * Creates 3 realistic prescriptions linked to the current user's account
- * so they can immediately test both Patient and Pharmacist workflows.
+ * Allows a patient to manually enter their prescribed medicine name and times.
+ * Sets pharmacist_id = patient_id = profile.uid so it passes Supabase RLS immediately.
  */
-export async function loadSamplePrescriptions(profile: UserProfile): Promise<void> {
-  const today = formatDateISO(new Date());
-  const threeDaysAgo = addDaysToDateStr(today, -3);
-  const yesterday = addDaysToDateStr(today, -1);
-  const twoDaysAgo = addDaysToDateStr(today, -2);
-  const pharmacy = clampStr(
-    profile.pharmacyName || 'Harborview Clinical Pharmacy',
-    FIELD_LIMITS.pharmacyNameMax,
+export async function addSelfManagedMedication(
+  profile: UserProfile,
+  input: AddSelfMedicationInput,
+): Promise<string> {
+  const medicationName = clampStr(input.medicationName, FIELD_LIMITS.medicationNameMax);
+  if (!medicationName) {
+    throw new Error('Medicine name is required.');
+  }
+
+  const cleanTimes = Array.from(
+    new Set(input.timesOfDay.map((t) => t.trim()).filter((t) => PATTERNS.time.test(t))),
+  )
+    .sort()
+    .slice(0, FIELD_LIMITS.timesMax);
+
+  if (cleanTimes.length === 0) {
+    throw new Error('At least one valid prescribed time is required.');
+  }
+
+  const frequency: DosageFrequency =
+    cleanTimes.length === 1
+      ? 'once_daily'
+      : cleanTimes.length === 2
+        ? 'twice_daily'
+        : cleanTimes.length === 3
+          ? 'three_times_daily'
+          : 'four_times_daily';
+
+  const durationDays = Math.min(
+    FIELD_LIMITS.durationMax,
+    Math.max(FIELD_LIMITS.durationMin, Math.round(input.durationDays ?? 30)),
   );
-  const pharmacistName =
-    clampStr(profile.displayName, FIELD_LIMITS.displayNameMax) || 'Dr. Maya Patel';
+  const startDate = formatDateISO(new Date());
+  const endDate = calculateEndDate(startDate, durationDays);
+  const rxId = makeSafeId('rx');
   const nowIso = new Date().toISOString();
 
-  const rx1Id = makeSafeId('rx');
-  const rx2Id = makeSafeId('rx');
-  const rx3Id = makeSafeId('rx');
-
-  const specs = [
-    {
-      rxId: rx1Id,
-      rxNumber: generateRxNumber(),
-      medicationName: 'Amoxicillin',
-      genericName: 'Amoxicillin trihydrate',
-      dosage: '500 mg',
-      form: 'capsule' as const,
-      frequency: 'twice_daily' as const,
-      timesOfDay: ['08:00', '20:00'],
-      durationDays: 10,
-      startDate: threeDaysAgo,
-      withFood: 'with_food' as const,
-      instructions:
-        'Swallow whole with water and a light meal. Complete the full 10-day course even if symptoms clear up.',
-      warnings: 'Contact your pharmacist if a rash, hives, or persistent stomach upset develops.',
-      refillsTotal: 1,
-      dosesTaken: 2,
-      dosesMissed: 0,
-    },
-    {
-      rxId: rx2Id,
-      rxNumber: generateRxNumber(),
-      medicationName: 'Lisinopril',
-      genericName: 'Lisinopril',
-      dosage: '10 mg',
-      form: 'tablet' as const,
-      frequency: 'once_daily' as const,
-      timesOfDay: ['08:30'],
-      durationDays: 90,
-      startDate: threeDaysAgo,
-      withFood: 'anytime' as const,
-      instructions:
-        'Take once every morning at the same time to maintain steady blood pressure control.',
-      warnings: 'Avoid potassium salt substitutes. Report lightheadedness or a persistent dry cough.',
-      refillsTotal: 3,
-      dosesTaken: 1,
-      dosesMissed: 0,
-    },
-    {
-      rxId: rx3Id,
-      rxNumber: generateRxNumber(),
-      medicationName: 'Atorvastatin',
-      genericName: 'Atorvastatin calcium',
-      dosage: '20 mg',
-      form: 'tablet' as const,
-      frequency: 'once_daily' as const,
-      timesOfDay: ['21:30'],
-      durationDays: 90,
-      startDate: threeDaysAgo,
-      withFood: 'before_bed' as const,
-      instructions: 'Take once nightly before bed for consistent cholesterol management.',
-      warnings: 'Avoid large amounts of grapefruit juice. Report unexplained muscle aches promptly.',
-      refillsTotal: 3,
-      dosesTaken: 0,
-      dosesMissed: 1,
-    },
-  ];
-
-  const { error: rxErr } = await supabase.from('prescriptions').insert(
-    specs.map((s) => ({
-      rx_id: s.rxId,
-      rx_number: s.rxNumber,
-      pharmacist_id: profile.uid,
-      pharmacist_name: pharmacistName,
-      pharmacy_name: pharmacy,
-      pharmacist_phone: clampStr(profile.phoneNumber || '+233 30 255 0192', FIELD_LIMITS.phoneMax),
-      patient_id: profile.uid,
-      patient_name: clampStr(profile.displayName, FIELD_LIMITS.displayNameMax) || 'Patient',
-      patient_care_code: profile.careCode,
-      patient_phone: clampStr(profile.phoneNumber || '', FIELD_LIMITS.phoneMax),
-      medication_name: s.medicationName,
-      generic_name: s.genericName,
-      dosage: s.dosage,
-      form: s.form,
-      frequency: s.frequency,
-      times_of_day: s.timesOfDay,
-      duration_days: s.durationDays,
-      start_date: s.startDate,
-      end_date: calculateEndDate(s.startDate, s.durationDays),
-      with_food: s.withFood,
-      instructions: s.instructions,
-      warnings: s.warnings,
-      refills_total: s.refillsTotal,
-      refills_used: 0,
-      status: 'active',
-      total_doses: calculateTotalDoses(s.frequency, s.timesOfDay.length, s.durationDays),
-      doses_taken: s.dosesTaken,
-      doses_missed: s.dosesMissed,
-      created_at: nowIso,
-      updated_at: nowIso,
-    })),
-  );
-
-  if (rxErr) {
-    console.error('Supabase loadSamplePrescriptions prescriptions error:', rxErr);
-    throw rxErr;
-  }
-
-  const seedLogs: {
-    rxId: string;
-    med: string;
-    dosage: string;
-    date: string;
-    time: string;
-    status: DoseStatus;
-    note: string;
-  }[] = [
-    { rxId: rx1Id, med: 'Amoxicillin', dosage: '500 mg', date: twoDaysAgo, time: '08:00', status: 'taken', note: 'Taken with breakfast.' },
-    { rxId: rx1Id, med: 'Amoxicillin', dosage: '500 mg', date: yesterday, time: '08:00', status: 'taken', note: '' },
-    { rxId: rx2Id, med: 'Lisinopril', dosage: '10 mg', date: twoDaysAgo, time: '08:30', status: 'taken', note: '' },
-    { rxId: rx3Id, med: 'Atorvastatin', dosage: '20 mg', date: yesterday, time: '21:30', status: 'missed', note: 'Fell asleep early.' },
-  ];
-
-  const { error: logErr } = await supabase.from('dose_logs').insert(
-    seedLogs.map((l) => ({
-      rx_id: l.rxId,
-      dose_id: makeDoseId(l.date, l.time),
-      patient_id: profile.uid,
-      pharmacist_id: profile.uid,
-      medication_name: l.med,
-      dosage: l.dosage,
-      scheduled_date: l.date,
-      scheduled_time: l.time,
-      status: l.status,
-      note: l.note,
-      recorded_at: nowIso,
-      updated_at: nowIso,
-    })),
-  );
-
-  if (logErr) {
-    console.error('Supabase loadSamplePrescriptions dose_logs error:', logErr);
-    throw logErr;
-  }
-
-  const welcomeMsgId = makeSafeId('msg');
-  const { error: msgErr } = await supabase.from('rx_messages').insert({
-    message_id: welcomeMsgId,
-    rx_id: rx1Id,
-    sender_id: profile.uid,
-    sender_name: pharmacistName,
-    sender_role: 'pharmacist',
-    patient_id: profile.uid,
+  const { error } = await supabase.from('prescriptions').insert({
+    rx_id: rxId,
+    rx_number: generateRxNumber(),
     pharmacist_id: profile.uid,
-    body: 'Welcome to Pharmamate. Please take Amoxicillin with food to minimize stomach upset, and reach out here if you have any questions about your schedule.',
-    is_read: false,
+    pharmacist_name: 'Added by you',
+    pharmacy_name: 'Self-added medicine',
+    pharmacist_phone: clampStr(profile.phoneNumber || '', FIELD_LIMITS.phoneMax),
+    patient_id: profile.uid,
+    patient_name: clampStr(profile.displayName, FIELD_LIMITS.displayNameMax) || 'Patient',
+    patient_care_code: profile.careCode,
+    patient_phone: clampStr(profile.phoneNumber || '', FIELD_LIMITS.phoneMax),
+    medication_name: medicationName,
+    generic_name: '',
+    dosage: clampStr(input.dosage || 'As prescribed', FIELD_LIMITS.dosageMax) || 'As prescribed',
+    form: 'tablet',
+    frequency,
+    times_of_day: cleanTimes,
+    duration_days: durationDays,
+    start_date: startDate,
+    end_date: endDate,
+    with_food: input.withFood ?? 'anytime',
+    instructions: clampStr(input.instructions || '', FIELD_LIMITS.instructionsMax),
+    warnings: '',
+    refills_total: 0,
+    refills_used: 0,
+    status: 'active',
+    total_doses: calculateTotalDoses(frequency, cleanTimes.length, durationDays),
+    doses_taken: 0,
+    doses_missed: 0,
     created_at: nowIso,
     updated_at: nowIso,
   });
 
-  if (msgErr) {
-    console.error('Supabase loadSamplePrescriptions message error:', msgErr);
+  if (error) {
+    console.error('Supabase addSelfManagedMedication error:', error);
+    throw error;
   }
 
   notifyLocalChange('prescriptions');
-  notifyLocalChange(`doses:${rx1Id}`);
-  notifyLocalChange(`doses:${rx2Id}`);
-  notifyLocalChange(`doses:${rx3Id}`);
+  return rxId;
 }
 
 export function subscribePrescriptions(

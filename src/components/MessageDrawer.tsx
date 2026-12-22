@@ -102,7 +102,7 @@ export function MessageDrawer({ rx, profile, workspaceMode, onClose }: MessageDr
         aria-hidden="true"
       />
       <aside className="relative w-full max-w-md bg-white border-l border-[#E2E8F0] h-dvh flex flex-col">
-        <div className="px-6 py-4 border-b border-[#E2E8F0] flex items-start justify-between gap-4">
+        <div className="px-4 sm:px-6 pt-[calc(0.875rem+env(safe-area-inset-top))] pb-3.5 sm:py-4 border-b border-[#E2E8F0] flex items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="font-mono text-xs text-[#64748B] truncate">{rx.rxNumber}</p>
             <h2 className="font-display text-base font-semibold text-[#0F172A] truncate">
@@ -120,13 +120,13 @@ export function MessageDrawer({ rx, profile, workspaceMode, onClose }: MessageDr
             type="button"
             onClick={onClose}
             aria-label="Close messages"
-            className="p-2 text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-lg transition-colors cursor-pointer"
+            className="w-10 h-10 flex items-center justify-center shrink-0 text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-xl transition-colors cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4 bg-[#F7F9FA]">
+        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5 space-y-3.5 sm:space-y-4 bg-[#F7F9FA]">
           {loading ? (
             <div className="space-y-3">
               <div className="h-16 rounded-lg bg-[#E2E8F0]/60 animate-pulse w-3/4" />
@@ -184,13 +184,13 @@ export function MessageDrawer({ rx, profile, workspaceMode, onClose }: MessageDr
                   ? 'Write a question for your pharmacist...'
                   : 'Send guidance or follow-up to the patient...'
               }
-              className="flex-1 resize-none rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none"
+              className="flex-1 resize-none rounded-xl border border-[#CBD5E1] px-3 py-2.5 text-base sm:text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none"
             />
             <button
               type="submit"
               disabled={sending || !draft.trim()}
               aria-label="Send message"
-              className="h-10 px-4 inline-flex items-center gap-1.5 bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="h-11 px-4 inline-flex items-center gap-1.5 bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 text-white text-sm font-medium rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Send className="w-4 h-4" />
               <span>Send</span>

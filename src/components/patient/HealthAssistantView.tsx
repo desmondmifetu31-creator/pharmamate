@@ -37,6 +37,39 @@ const QUICK_QUESTIONS = [
   'What warning signs mean I should go to the hospital right away?',
 ];
 
+function downsampleTo16k(samples: Float32Array, inputSampleRate: number): Float32Array {
+  const targetRate = 16000;
+  if (!inputSampleRate || inputSampleRate === targetRate) {
+    return samples;
+  }
+  const ratio = inputSampleRate / targetRate;
+  const newLength = Math.max(1, Math.round(samples.length / ratio));
+  const result = new Float32Array(newLength);
+  for (let i = 0; i < newLength; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(samples.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j < end; j++) {
+      sum += samples[j];
+      count++;
+    }
+    result[i] = count > 0 ? sum / count : samples[Math.min(start, samples.length - 1)] || 0;
+  }
+  return result;
+}
+
+function createSafeAudioContext(preferredRate: number): AudioContext {
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  try {
+    return new Ctx({ sampleRate: preferredRate });
+  } catch {
+    return new Ctx();
+  }
+}
+
 function float32ToPcm16Base64(samples: Float32Array): string {
   const pcm = new Int16Array(samples.length);
   for (let i = 0; i < samples.length; i++) {
@@ -98,6 +131,8 @@ export function HealthAssistantView({
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const nextStartTimeRef = useRef<number>(0);
   const liveActiveRef = useRef<boolean>(false);
+  const sessionReadyRef = useRef<boolean>(false);
+  const silentGainRef = useRef<GainNode | null>(null);
 
   const medicationsPayload = useMemo(
     () =>
@@ -137,6 +172,7 @@ export function HealthAssistantView({
 
   const stopVoiceSession = useCallback(() => {
     liveActiveRef.current = false;
+    sessionReadyRef.current = false;
     clearPlaybackQueue();
 
     try {
@@ -155,6 +191,13 @@ export function HealthAssistantView({
       // Ignore disconnect errors
     }
     processorRef.current = null;
+
+    try {
+      silentGainRef.current?.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+    silentGainRef.current = null;
 
     if (streamRef.current) {
       for (const track of streamRef.current.getTracks()) {
@@ -206,15 +249,49 @@ export function HealthAssistantView({
     setSpeakingId(null);
     setVoiceState('connecting');
     setVoiceTranscripts([]);
+    sessionReadyRef.current = false;
+
+    // Create & unlock AudioContexts synchronously inside the tap gesture
+    // so iOS Safari and mobile browsers allow voice playback after getUserMedia.
+    let inputCtx: AudioContext;
+    let outputCtx: AudioContext;
+    try {
+      inputCtx = createSafeAudioContext(16000);
+      outputCtx = createSafeAudioContext(24000);
+      inputCtxRef.current = inputCtx;
+      outputCtxRef.current = outputCtx;
+      void inputCtx.resume().catch(() => {});
+      void outputCtx.resume().catch(() => {});
+    } catch (err) {
+      console.error('AudioContext init failed:', err);
+      setVoiceState('idle');
+      setVoiceError('Voice audio is not supported in this browser. Please tap "Type / Read" instead.');
+      return;
+    }
 
     let micStream: MediaStream;
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error('mediaDevices unavailable');
       }
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
     } catch (err) {
       console.error('Microphone access failed:', err);
+      try {
+        void inputCtx.close();
+        void outputCtx.close();
+      } catch {
+        // Ignore close errors
+      }
+      inputCtxRef.current = null;
+      outputCtxRef.current = null;
+
       const errName = err instanceof DOMException ? err.name : '';
       setVoiceState('idle');
       if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
@@ -234,11 +311,7 @@ export function HealthAssistantView({
     const ws = new WebSocket(`${protocol}//${window.location.host}/ws/live-assistant`);
     wsRef.current = ws;
     liveActiveRef.current = true;
-
-    const inputCtx = new AudioContext({ sampleRate: 16000 });
-    const outputCtx = new AudioContext({ sampleRate: 24000 });
-    inputCtxRef.current = inputCtx;
-    outputCtxRef.current = outputCtx;
+    nextStartTimeRef.current = 0;
 
     void inputCtx.resume().catch(() => {});
     void outputCtx.resume().catch(() => {});
@@ -254,19 +327,29 @@ export function HealthAssistantView({
 
       const source = inputCtx.createMediaStreamSource(micStream);
       const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+      const silentGain = inputCtx.createGain();
+      silentGain.gain.value = 0;
       processorRef.current = processor;
+      silentGainRef.current = silentGain;
 
       processor.onaudioprocess = (event) => {
-        if (!liveActiveRef.current || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        if (
+          !liveActiveRef.current ||
+          !sessionReadyRef.current ||
+          !wsRef.current ||
+          wsRef.current.readyState !== WebSocket.OPEN
+        ) {
           return;
         }
         const channel = event.inputBuffer.getChannelData(0);
-        const base64 = float32ToPcm16Base64(channel);
+        const resampled = downsampleTo16k(channel, inputCtx.sampleRate);
+        const base64 = float32ToPcm16Base64(resampled);
         wsRef.current.send(JSON.stringify({ type: 'audio', audio: base64 }));
       };
 
       source.connect(processor);
-      processor.connect(inputCtx.destination);
+      processor.connect(silentGain);
+      silentGain.connect(inputCtx.destination);
     };
 
     ws.onmessage = (event) => {
@@ -279,6 +362,7 @@ export function HealthAssistantView({
       }
 
       if (data.type === 'ready') {
+        sessionReadyRef.current = true;
         setVoiceState('listening');
         return;
       }
@@ -539,7 +623,7 @@ export function HealthAssistantView({
         <section className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl p-4 sm:p-8 space-y-5 sm:space-y-6">
           <div className="flex flex-col items-center text-center space-y-4 sm:space-y-5">
             <div
-              className={`w-28 h-28 sm:w-36 sm:h-36 rounded-full flex items-center justify-center transition-all duration-300 border-4 ${
+              className={`w-24 h-24 sm:w-36 sm:h-36 rounded-full flex items-center justify-center transition-all duration-300 border-4 ${
                 voiceState === 'speaking'
                   ? 'bg-[#CCFBF1] border-[#0F766E] text-[#0F766E] scale-105'
                   : voiceState === 'listening'
@@ -550,11 +634,11 @@ export function HealthAssistantView({
               }`}
             >
               {voiceState === 'speaking' ? (
-                <Volume2 className="w-12 h-12 sm:w-16 sm:h-16" />
+                <Volume2 className="w-10 h-10 sm:w-16 sm:h-16" />
               ) : voiceState === 'listening' ? (
-                <Mic className="w-12 h-12 sm:w-16 sm:h-16" />
+                <Mic className="w-10 h-10 sm:w-16 sm:h-16" />
               ) : (
-                <Stethoscope className="w-12 h-12 sm:w-16 sm:h-16" />
+                <Stethoscope className="w-10 h-10 sm:w-16 sm:h-16" />
               )}
             </div>
 
@@ -610,10 +694,10 @@ export function HealthAssistantView({
               {voiceTranscripts.map((item) => (
                 <div
                   key={item.id}
-                  className={`rounded-2xl px-4 py-3 text-base leading-relaxed ${
+                  className={`rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 text-sm sm:text-base leading-relaxed ${
                     item.role === 'user'
-                      ? 'bg-[#F1F5F9] text-[#0F172A] ml-6'
-                      : 'bg-[#F0FDFA] border border-[#99F6E4] text-[#0F172A] mr-6'
+                      ? 'bg-[#F1F5F9] text-[#0F172A] ml-2 sm:ml-6'
+                      : 'bg-[#F0FDFA] border border-[#99F6E4] text-[#0F172A] mr-2 sm:mr-6'
                   }`}
                 >
                   <p className="text-xs font-bold mb-0.5 text-[#475569]">
@@ -630,8 +714,8 @@ export function HealthAssistantView({
 
       {/* Streaming Text Chat Mode */}
       {mode === 'chat' && (
-        <section className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl overflow-hidden flex flex-col min-h-[420px]">
-          <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
+        <section className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl overflow-hidden flex flex-col min-h-[360px] sm:min-h-[420px]">
+          <div className="px-4 sm:px-6 py-3 sm:py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
             <p className="text-sm font-semibold text-[#334155]">
               Aware of {medicationsPayload.length} active{' '}
               {medicationsPayload.length === 1 ? 'medicine' : 'medicines'}
@@ -653,7 +737,7 @@ export function HealthAssistantView({
             )}
           </div>
 
-          <div className="flex-1 p-4 sm:p-6 space-y-3.5 sm:space-y-4 overflow-y-auto max-h-[480px]">
+          <div className="flex-1 p-3.5 sm:p-6 space-y-3.5 sm:space-y-4 overflow-y-auto max-h-[52dvh] sm:max-h-[480px]">
             {messages.length === 0 ? (
               <div className="space-y-3.5 sm:space-y-4">
                 <p className="text-base sm:text-lg font-bold text-[#0F172A]">
