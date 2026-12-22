@@ -24,21 +24,25 @@ function detectIOS(): boolean {
   return isAppleTouch && !('MSStream' in window);
 }
 
+function detectAndroid(): boolean {
+  if (typeof window === 'undefined') return false;
+  return /Android/i.test(window.navigator.userAgent);
+}
+
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState<boolean>(detectStandalone);
   const [isIOS] = useState<boolean>(detectIOS);
+  const [isAndroid] = useState<boolean>(detectAndroid);
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
   useEffect(() => {
     const mq = window.matchMedia('(display-mode: standalone)');
     const handleDisplayChange = () => setIsInstalled(detectStandalone());
-
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
       setDeferredPrompt(e as BeforeInstallPromptEvent);
     };
-
     const handleAppInstalled = () => {
       setIsInstalled(true);
       setDeferredPrompt(null);
@@ -48,7 +52,6 @@ export function usePWAInstall() {
     mq.addEventListener?.('change', handleDisplayChange);
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     window.addEventListener('appinstalled', handleAppInstalled);
-
     return () => {
       mq.removeEventListener?.('change', handleDisplayChange);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
@@ -56,7 +59,7 @@ export function usePWAInstall() {
     };
   }, []);
 
-  const install = useCallback(async (): Promise<'accepted' | 'dismissed' | 'ios_guide' | 'unavailable'> => {
+  const install = useCallback(async (): Promise<'accepted' | 'dismissed' | 'ios_guide' | 'guide'> => {
     if (isInstalled) return 'accepted';
     if (deferredPrompt) {
       await deferredPrompt.prompt();
@@ -65,20 +68,16 @@ export function usePWAInstall() {
       if (outcome === 'accepted') setIsInstalled(true);
       return outcome;
     }
-    if (isIOS) {
-      setShowIOSGuide(true);
-      return 'ios_guide';
-    }
-    return 'unavailable';
+    setShowIOSGuide(true);
+    return isIOS ? 'ios_guide' : 'guide';
   }, [deferredPrompt, isInstalled, isIOS]);
 
-  const canInstall = !isInstalled && (Boolean(deferredPrompt) || isIOS);
-
   return {
-    canInstall,
+    canInstall: !isInstalled && (Boolean(deferredPrompt) || isIOS),
     hasNativePrompt: Boolean(deferredPrompt),
     isInstalled,
     isIOS,
+    isAndroid,
     showIOSGuide,
     setShowIOSGuide,
     install,
