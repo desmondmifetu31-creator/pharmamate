@@ -245,6 +245,8 @@ begin
 end;
 $$;
 
+grant usage on schema public to authenticated;
+grant select, insert, update on public.profiles, public.care_codes, public.prescriptions, public.dose_logs, public.rx_messages, public.refill_requests to authenticated;
 grant execute on function public.resolve_refill_request(text, text, text) to authenticated;
 
 -- Enable live Realtime updates for Pharmamate tables
