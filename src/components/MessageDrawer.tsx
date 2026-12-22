@@ -1,14 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { Send, X } from 'lucide-react';
-import {
-  collection,
-  limit,
-  onSnapshot,
-  query,
-  where,
-} from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { markMessageRead, sendRxMessage } from '../lib/dataService';
+import { markMessageRead, sendRxMessage, subscribeMessages } from '../lib/dataService';
 import {
   FIELD_LIMITS,
   type Prescription,
@@ -44,28 +36,17 @@ export function MessageDrawer({ rx, profile, workspaceMode, onClose }: MessageDr
     }
     setLoading(true);
     setError(null);
-    const path = `prescriptions/${rxId}/messages`;
-    const q = query(
-      collection(db, path),
-      where(scopeField, '==', profile.uid),
-      limit(50),
-    );
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const list = snapshot.docs
-          .map((d) => d.data() as RxMessage)
-          .sort((a, b) => {
-            const ta = a.createdAt?.toMillis() ?? Number.MAX_SAFE_INTEGER;
-            const tb = b.createdAt?.toMillis() ?? Number.MAX_SAFE_INTEGER;
-            return ta - tb;
-          });
+    const unsubscribe = subscribeMessages(
+      rxId,
+      profile.uid,
+      scopeField,
+      (list) => {
         setMessages(list);
         setLoading(false);
       },
-      (err) => {
+      () => {
         setLoading(false);
-        handleFirestoreError(err, OperationType.LIST, path);
+        setError('Unable to load messages right now. Please try again.');
       },
     );
     return unsubscribe;

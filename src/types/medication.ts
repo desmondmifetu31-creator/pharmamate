@@ -1,4 +1,4 @@
-import type { Timestamp } from 'firebase/firestore';
+import type { AppTimestamp } from '../lib/supabase';
 
 export type WorkspaceMode = 'patient' | 'pharmacist';
 
@@ -82,16 +82,16 @@ export interface UserProfile {
   preferredWorkspace: WorkspaceMode;
   roleLocked?: boolean;
   notificationsEnabled: boolean;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: AppTimestamp;
+  updatedAt: AppTimestamp;
 }
 
 export interface CareCodeRecord {
   code: string;
   patientId: string;
   displayLabel: string;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: AppTimestamp;
+  updatedAt: AppTimestamp;
 }
 
 export interface Prescription {
@@ -123,8 +123,8 @@ export interface Prescription {
   totalDoses: number;
   dosesTaken: number;
   dosesMissed: number;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: AppTimestamp;
+  updatedAt: AppTimestamp;
 }
 
 export interface DoseLog {
@@ -138,8 +138,8 @@ export interface DoseLog {
   scheduledTime: string;
   status: DoseStatus;
   note: string;
-  recordedAt: Timestamp;
-  updatedAt: Timestamp;
+  recordedAt: AppTimestamp;
+  updatedAt: AppTimestamp;
 }
 
 export interface RxMessage {
@@ -152,8 +152,8 @@ export interface RxMessage {
   pharmacistId: string;
   body: string;
   isRead: boolean;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: AppTimestamp;
+  updatedAt: AppTimestamp;
 }
 
 export interface RefillRequest {
@@ -167,8 +167,8 @@ export interface RefillRequest {
   status: RefillStatus;
   patientNote: string;
   pharmacistNote: string;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: AppTimestamp;
+  updatedAt: AppTimestamp;
 }
 
 export interface ScheduledDoseSlot {

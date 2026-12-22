@@ -1,20 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  getRedirectResult,
-  onAuthStateChanged,
-  signInWithPopup,
-  signInWithRedirect,
-  signOut,
-  type User,
-} from 'firebase/auth';
-import {
-  collection,
-  limit,
-  onSnapshot,
-  query,
-  where,
-} from 'firebase/firestore';
-import {
   Bell,
   CheckCircle2,
   ClipboardList,
@@ -27,11 +12,15 @@ import {
   Settings,
   X,
 } from 'lucide-react';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
+import { supabase } from './lib/supabase';
 import {
+  type AuthUserSummary,
   ensureUserProfile,
   fetchUserProfile,
   loadSamplePrescriptions,
+  subscribeDoseLogs,
+  subscribePrescriptions,
+  subscribeRefillRequests,
   updateUserProfile,
 } from './lib/dataService';
 import {
@@ -79,10 +68,11 @@ type PharmacistTab = 'overview' | 'issue' | 'prescriptions' | 'refills' | 'messa
 
 function PharmamateWorkspace() {
   const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUserSummary | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   const [savingRole, setSavingRole] = useState(false);
   const [roleError, setRoleError] = useState<string | null>(null);
@@ -119,20 +109,14 @@ function PharmamateWorkspace() {
 
   // Auth listener & profile hydration
   useEffect(() => {
-    void getRedirectResult(auth).catch((err: unknown) => {
-      const code = (err as { code?: string })?.code ?? '';
-      if (code === 'auth/unauthorized-domain') {
-        setAuthError(
-          `This domain (${window.location.hostname}) is not authorized for sign-in yet. Add it under Firebase Console → Authentication → Settings → Authorized domains.`,
-        );
-      } else if (code) {
-        setAuthError(`Sign-in failed (${code}). Please try again.`);
-      }
-    });
+    let active = true;
 
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      if (!user) {
+    const hydrateSessionUser = async (
+      rawUser: { id: string; email?: string | null; user_metadata?: Record<string, unknown> } | null,
+    ) => {
+      if (!active) return;
+      if (!rawUser) {
+        setAuthUser(null);
         setProfile(null);
         setRoleError(null);
         setPrescriptions([]);
@@ -144,20 +128,46 @@ function PharmamateWorkspace() {
         return;
       }
 
+      const summary: AuthUserSummary = {
+        uid: rawUser.id,
+        email: rawUser.email ?? null,
+        displayName:
+          typeof rawUser.user_metadata?.full_name === 'string'
+            ? rawUser.user_metadata.full_name
+            : typeof rawUser.user_metadata?.name === 'string'
+              ? rawUser.user_metadata.name
+              : null,
+      };
+      setAuthUser(summary);
+
       try {
-        const userProfile = await fetchUserProfile(user.uid);
-        setProfile(userProfile);
+        const userProfile = await fetchUserProfile(summary.uid);
+        if (active) setProfile(userProfile);
       } catch (err) {
         console.error('Failed to hydrate profile:', err);
-        setAuthError('Unable to load your profile. Please verify your Google account email and try again.');
+        if (active) {
+          setAuthError('Unable to load your profile right now. Please try signing in again.');
+        }
       } finally {
-        setAuthReady(true);
+        if (active) setAuthReady(true);
       }
+    };
+
+    void supabase.auth.getSession().then(({ data }) => {
+      void hydrateSessionUser(data.session?.user ?? null);
     });
-    return unsubscribe;
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      void hydrateSessionUser(session?.user ?? null);
+    });
+
+    return () => {
+      active = false;
+      listener.subscription.unsubscribe();
+    };
   }, []);
 
-  const uid = firebaseUser?.uid ?? null;
+  const uid = authUser?.uid ?? null;
   const workspaceMode: WorkspaceMode = profile?.preferredWorkspace ?? 'patient';
   const scopeField = workspaceMode === 'patient' ? 'patientId' : 'pharmacistId';
 
@@ -166,62 +176,28 @@ function PharmamateWorkspace() {
     if (!authReady || !uid || !profile?.roleLocked) return;
     setPrescriptionsLoading(true);
     setConfirmedRxIds([]);
-    const path = 'prescriptions';
-    const q = query(collection(db, path), where(scopeField, '==', uid), limit(50));
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const list = snapshot.docs
-          .map((d) => d.data() as Prescription)
-          .sort((a, b) => {
-            const ta = a.createdAt?.toMillis() ?? Date.now();
-            const tb = b.createdAt?.toMillis() ?? Date.now();
-            return tb - ta;
-          });
-        if (!snapshot.metadata.fromCache) {
-          const serverConfirmed = snapshot.docs
-            .filter((d) => !d.metadata.hasPendingWrites)
-            .map((d) => d.id)
-            .sort()
-            .slice(0, 12);
-          setConfirmedRxIds(serverConfirmed);
-        }
+    const unsubscribe = subscribePrescriptions(
+      uid,
+      scopeField,
+      (list) => {
         setPrescriptions(list);
+        setConfirmedRxIds(list.slice(0, 12).map((rx) => rx.rxId).sort());
         setPrescriptionsLoading(false);
       },
-      (err) => {
+      () => {
         setPrescriptionsLoading(false);
-        handleFirestoreError(err, OperationType.LIST, path);
       },
     );
     return unsubscribe;
-  }, [authReady, uid, profile, scopeField]);
+  }, [authReady, uid, profile?.roleLocked, scopeField]);
 
   // Live refill requests listener scoped to current workspace role
   useEffect(() => {
     if (!authReady || !uid || !profile?.roleLocked) return;
-    const path = 'refillRequests';
-    const q = query(collection(db, path), where(scopeField, '==', uid), limit(50));
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const list = snapshot.docs
-          .map((d) => d.data() as RefillRequest)
-          .sort((a, b) => {
-            const ta = a.createdAt?.toMillis() ?? Date.now();
-            const tb = b.createdAt?.toMillis() ?? Date.now();
-            return tb - ta;
-          });
-        setRefillRequests(list);
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, path);
-      },
-    );
-    return unsubscribe;
-  }, [authReady, uid, profile, scopeField]);
+    return subscribeRefillRequests(uid, scopeField, setRefillRequests);
+  }, [authReady, uid, profile?.roleLocked, scopeField]);
 
-  // Live dose logs listener only for server-confirmed prescriptions (bounded up to 12)
+  // Live dose logs listener for active prescriptions (bounded up to 12)
   const confirmedRxIdsKey = confirmedRxIds.join(',');
 
   useEffect(() => {
@@ -231,24 +207,11 @@ function PharmamateWorkspace() {
     }
 
     const ids = confirmedRxIdsKey.split(',').filter(Boolean);
-    const unsubscribes = ids.map((rxId) => {
-      const path = `prescriptions/${rxId}/doses`;
-      const q = query(collection(db, path), where(scopeField, '==', uid), limit(200));
-      return onSnapshot(
-        q,
-        (snapshot) => {
-          const map: Record<string, DoseLog> = {};
-          for (const d of snapshot.docs) {
-            const log = d.data() as DoseLog;
-            map[log.doseId] = log;
-          }
-          setLogsByRx((prev) => ({ ...prev, [rxId]: map }));
-        },
-        (err) => {
-          handleFirestoreError(err, OperationType.LIST, path);
-        },
-      );
-    });
+    const unsubscribes = ids.map((rxId) =>
+      subscribeDoseLogs(rxId, uid, scopeField, (map) => {
+        setLogsByRx((prev) => ({ ...prev, [rxId]: map }));
+      }),
+    );
 
     return () => {
       for (const unsub of unsubscribes) unsub();
@@ -404,53 +367,74 @@ function PharmamateWorkspace() {
     return () => window.clearTimeout(timer);
   }, [workspaceMode, profile?.uid, profile?.notificationsEnabled, notifPermission, pushActive, activeScheduleSignature, prescriptions]);
 
-  const handleSignIn = async () => {
+  const handleSignIn = async (email: string, password: string) => {
     setSigningIn(true);
     setAuthError(null);
+    setAuthNotice(null);
     try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const code = (err as { code?: string })?.code ?? '';
-      const message = err instanceof Error ? err.message : '';
-      if (
-        code === 'auth/popup-closed-by-user' ||
-        code === 'auth/cancelled-popup-request' ||
-        message.includes('popup-closed-by-user')
-      ) {
-        return;
-      }
-      if (code === 'auth/popup-blocked' || message.includes('popup-blocked')) {
-        try {
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        } catch (redirectErr) {
-          const redirectCode = (redirectErr as { code?: string })?.code ?? '';
-          setAuthError(
-            redirectCode
-              ? `Popup was blocked and redirect sign-in failed (${redirectCode}).`
-              : 'Popups are blocked in this browser. Please allow popups and try again.',
-          );
-          return;
+      const { error } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      });
+      if (error) {
+        console.error('Sign-in error:', error.message);
+        const lower = error.message.toLowerCase();
+        if (lower.includes('invalid login')) {
+          setAuthError('Email or password is incorrect. Please try again.');
+        } else if (lower.includes('email not confirmed')) {
+          setAuthError('Please check your email inbox to confirm your account before signing in.');
+        } else {
+          setAuthError("We couldn't sign you in right now. Please try again.");
         }
       }
-      if (code === 'auth/unauthorized-domain' || message.includes('unauthorized-domain')) {
-        setAuthError(
-          `This domain (${window.location.hostname}) is not authorized for sign-in yet. Add it under Firebase Console → Authentication → Settings → Authorized domains.`,
-        );
+    } catch (err) {
+      console.error('Sign-in exception:', err);
+      setAuthError('Unable to connect right now. Please check your internet connection and try again.');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignUp = async (fullName: string, email: string, password: string) => {
+    setSigningIn(true);
+    setAuthError(null);
+    setAuthNotice(null);
+    try {
+      const cleanName = fullName.trim();
+      const { data, error } = await supabase.auth.signUp({
+        email: email.trim(),
+        password,
+        options: {
+          data: {
+            full_name: cleanName || email.trim().split('@')[0] || 'Member',
+          },
+        },
+      });
+      if (error) {
+        console.error('Sign-up error:', error.message);
+        const lower = error.message.toLowerCase();
+        if (lower.includes('already registered') || lower.includes('already exists')) {
+          setAuthError('An account with this email already exists. Try signing in instead.');
+        } else if (lower.includes('password')) {
+          setAuthError('Please use a stronger password (at least 6 characters).');
+        } else {
+          setAuthError("We couldn't create your account right now. Please try again.");
+        }
         return;
       }
-      setAuthError(
-        code
-          ? `Sign-in failed (${code}). Please try again.`
-          : 'Sign-in failed. Please try again.',
-      );
+      if (!data.session) {
+        setAuthNotice('Account created! Please check your email inbox to confirm, then sign in.');
+      }
+    } catch (err) {
+      console.error('Sign-up exception:', err);
+      setAuthError('Unable to connect right now. Please check your internet connection and try again.');
     } finally {
       setSigningIn(false);
     }
   };
 
   const handleSignOut = async () => {
-    await signOut(auth);
+    await supabase.auth.signOut();
     setRoleError(null);
     setMessageRx(null);
     setCallTarget(null);
@@ -459,12 +443,12 @@ function PharmamateWorkspace() {
   };
 
   const handleAssignPermanentRole = async (mode: WorkspaceMode) => {
-    if (!firebaseUser || savingRole) return;
+    if (!authUser || savingRole) return;
     setSavingRole(true);
     setRoleError(null);
     try {
       if (!profile) {
-        const created = await ensureUserProfile(firebaseUser, mode);
+        const created = await ensureUserProfile(authUser, mode);
         setProfile(created);
       } else {
         await updateUserProfile(profile.uid, profile.careCode, {
@@ -593,12 +577,18 @@ function PharmamateWorkspace() {
     );
   }
 
-  if (!firebaseUser) {
+  if (!authUser) {
     return (
       <LandingPage
         onSignIn={handleSignIn}
+        onSignUp={handleSignUp}
         signingIn={signingIn}
         authError={authError}
+        authNotice={authNotice}
+        onClearMessages={() => {
+          setAuthError(null);
+          setAuthNotice(null);
+        }}
       />
     );
   }
@@ -607,8 +597,8 @@ function PharmamateWorkspace() {
   if (!profile || !profile.roleLocked) {
     const displayName =
       profile?.displayName ||
-      firebaseUser.displayName ||
-      firebaseUser.email?.split('@')[0] ||
+      authUser.displayName ||
+      authUser.email?.split('@')[0] ||
       'Member';
     return (
       <WorkspaceSelector

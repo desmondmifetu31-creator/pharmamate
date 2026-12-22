@@ -87,7 +87,7 @@ export default defineConfig(() => {
         },
       },
     ],
-    // Pre-bundle React and Firebase libraries at boot so lazy discovery
+    // Pre-bundle React and Supabase libraries at boot so lazy discovery
     // with HMR disabled cannot split module instances across mismatched .vite/deps hashes.
     optimizeDeps: {
       include: [
@@ -95,9 +95,7 @@ export default defineConfig(() => {
         'react-dom',
         'react-dom/client',
         'lucide-react',
-        'firebase/app',
-        'firebase/auth',
-        'firebase/firestore',
+        '@supabase/supabase-js',
       ],
     },
     resolve: {
