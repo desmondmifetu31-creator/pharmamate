@@ -1,5 +1,12 @@
 import { useMemo, useState } from 'react';
-import { ChevronDown, Download, Printer, Share2 } from 'lucide-react';
+import {
+  ChevronDown,
+  Download,
+  Flame,
+  Printer,
+  Share2,
+  TrendingUp,
+} from 'lucide-react';
 import { type DoseLog, type DoseStatus, type Prescription } from '../../types/medication';
 import {
   buildDailyAdherenceSeries,
@@ -17,7 +24,9 @@ interface HistoryAdherenceViewProps {
 export function HistoryAdherenceView({ prescriptions, logsByRx }: HistoryAdherenceViewProps) {
   const [rangeDays, setRangeDays] = useState<7 | 30>(7);
   const [statusFilter, setStatusFilter] = useState<'all' | DoseStatus>('all');
+  const [selectedBarDate, setSelectedBarDate] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  const [byMedOpen, setByMedOpen] = useState(true);
   const [logOpen, setLogOpen] = useState(false);
 
   const allLogs = useMemo(() => {
@@ -37,13 +46,68 @@ export function HistoryAdherenceView({ prescriptions, logsByRx }: HistoryAdheren
     [prescriptions, logsByRx, rangeDays],
   );
 
+  const streakSeries = useMemo(
+    () => buildDailyAdherenceSeries(prescriptions, logsByRx, 30, new Date()),
+    [prescriptions, logsByRx],
+  );
+
   const summary = useMemo(() => {
     const taken = allLogs.filter((l) => l.status === 'taken').length;
     const missed = allLogs.filter((l) => l.status === 'missed').length;
     const skipped = allLogs.filter((l) => l.status === 'skipped').length;
     const rate = getAdherencePercent(taken, missed);
-    return { taken, missed, skipped, rate };
-  }, [allLogs]);
+
+    // Consecutive recent days with 100% taken (skipping future/empty days)
+    let streak = 0;
+    for (let i = streakSeries.length - 1; i >= 0; i--) {
+      const day = streakSeries[i];
+      if (day.scheduled === 0) continue;
+      if (day.taken === day.scheduled) {
+        streak += 1;
+      } else if (i === streakSeries.length - 1 && day.taken === 0 && day.missed === 0) {
+        // Today hasn't been logged yet — don't break yesterday's streak
+        continue;
+      } else {
+        break;
+      }
+    }
+
+    const activeDays = series.filter((d) => d.scheduled > 0 && d.rate !== null);
+    const rangeTaken = series.reduce((sum, d) => sum + d.taken, 0);
+    const rangeScheduled = series.reduce((sum, d) => sum + d.scheduled, 0);
+    const rangeAvg =
+      activeDays.length > 0
+        ? Math.round(activeDays.reduce((sum, d) => sum + (d.rate ?? 0), 0) / activeDays.length)
+        : null;
+
+    let statusMessage = 'Mark doses as taken on Today to build your health history.';
+    if (taken + missed > 0) {
+      if ((rate ?? 0) >= 90) {
+        statusMessage = 'Excellent consistency — you are right on track.';
+      } else if ((rate ?? 0) >= 75) {
+        statusMessage = 'Strong progress. A few reminders can help close the gap.';
+      } else if ((rate ?? 0) >= 50) {
+        statusMessage = 'Making progress. Consider turning on reminders in Help.';
+      } else {
+        statusMessage = 'Several doses were missed. Reach out to your pharmacist if needed.';
+      }
+    }
+
+    return { taken, missed, skipped, rate, streak, rangeAvg, rangeTaken, rangeScheduled, statusMessage };
+  }, [allLogs, series, streakSeries]);
+
+  const byMedicine = useMemo(() => {
+    return prescriptions
+      .map((rx) => {
+        const logs = Object.values(logsByRx[rx.rxId] ?? {});
+        const taken = logs.filter((l) => l.status === 'taken').length;
+        const missed = logs.filter((l) => l.status === 'missed').length;
+        const skipped = logs.filter((l) => l.status === 'skipped').length;
+        const rate = getAdherencePercent(taken, missed);
+        return { rx, taken, missed, skipped, rate };
+      })
+      .sort((a, b) => (b.taken + b.missed) - (a.taken + a.missed));
+  }, [prescriptions, logsByRx]);
 
   const filteredLogs = useMemo(() => {
     if (statusFilter === 'all') return allLogs;
@@ -56,19 +120,25 @@ export function HistoryAdherenceView({ prescriptions, logsByRx }: HistoryAdheren
     return m;
   }, [prescriptions]);
 
+  const selectedBar = useMemo(
+    () => (selectedBarDate ? series.find((d) => d.date === selectedBarDate) ?? null : null),
+    [series, selectedBarDate],
+  );
+
   return (
     <div className="space-y-4">
+      {/* Header + Export Dropdown */}
       <div className="flex items-end justify-between gap-3 pt-1">
-        <div>
+        <div className="min-w-0">
           <h1 className="font-display text-3xl font-bold tracking-tight text-[#0F172A]">
             History
           </h1>
-          <p className="text-xs sm:text-sm text-[#64748B] mt-0.5">
-            Your progress over time.
+          <p className="text-xs sm:text-sm text-[#64748B] mt-0.5 leading-snug">
+            {summary.statusMessage}
           </p>
         </div>
 
-        <div className="relative no-print">
+        <div className="relative shrink-0 no-print">
           <button
             type="button"
             onClick={() => setExportOpen((prev) => !prev)}
@@ -82,64 +152,98 @@ export function HistoryAdherenceView({ prescriptions, logsByRx }: HistoryAdheren
           </button>
 
           {exportOpen && (
-            <div className="absolute right-0 mt-2 w-44 glass-surface rounded-2xl p-1.5 z-20 space-y-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  exportMedicationHistoryCsv(prescriptions, allLogs);
-                  setExportOpen(false);
-                }}
-                disabled={allLogs.length === 0}
-                className="w-full h-10 px-3 inline-flex items-center gap-2 rounded-xl text-xs font-semibold text-[#0F172A] hover:bg-white/80 disabled:opacity-40 cursor-pointer"
-              >
-                <Download className="w-4 h-4 text-[#0F766E]" />
-                <span>Download CSV</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setExportOpen(false);
-                  window.print();
-                }}
-                className="w-full h-10 px-3 inline-flex items-center gap-2 rounded-xl text-xs font-semibold text-[#0F172A] hover:bg-white/80 cursor-pointer"
-              >
-                <Printer className="w-4 h-4 text-[#0F766E]" />
-                <span>Print Report</span>
-              </button>
-            </div>
+            <>
+              <div
+                className="fixed inset-0 z-10"
+                onClick={() => setExportOpen(false)}
+                aria-hidden="true"
+              />
+              <div className="absolute right-0 mt-2 w-44 glass-surface rounded-2xl p-1.5 z-20 space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    exportMedicationHistoryCsv(prescriptions, allLogs);
+                    setExportOpen(false);
+                  }}
+                  disabled={allLogs.length === 0}
+                  className="w-full h-10 px-3 inline-flex items-center gap-2 rounded-xl text-xs font-semibold text-[#0F172A] hover:bg-white/80 disabled:opacity-40 cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-[#0F766E]" />
+                  <span>Download CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportOpen(false);
+                    window.print();
+                  }}
+                  className="w-full h-10 px-3 inline-flex items-center gap-2 rounded-xl text-xs font-semibold text-[#0F172A] hover:bg-white/80 cursor-pointer"
+                >
+                  <Printer className="w-4 h-4 text-[#0F766E]" />
+                  <span>Print Report</span>
+                </button>
+              </div>
+            </>
           )}
         </div>
       </div>
 
-      {/* Minimal Summary Strip */}
-      <div className="glass-surface rounded-3xl grid grid-cols-2 divide-x divide-[#0F172A]/6">
-        <div className="p-5">
-          <p className="text-xs font-medium text-[#64748B]">Adherence</p>
-          <p className="font-display text-3xl font-bold text-[#0F766E] mt-0.5 tabular-nums">
+      {/* Calm 3-Metric Summary Strip */}
+      <div className="glass-surface rounded-3xl grid grid-cols-3 divide-x divide-[#0F172A]/6">
+        <div className="p-4 sm:p-5">
+          <p className="text-[11px] sm:text-xs font-medium text-[#64748B]">Adherence</p>
+          <p className="font-display text-2xl sm:text-3xl font-bold text-[#0F766E] mt-0.5 tabular-nums">
             {summary.rate === null ? '—' : `${summary.rate}%`}
           </p>
         </div>
-        <div className="p-5">
-          <p className="text-xs font-medium text-[#64748B]">Taken</p>
-          <p className="font-display text-3xl font-bold text-[#0F172A] mt-0.5 tabular-nums">
+
+        <div className="p-4 sm:p-5">
+          <p className="text-[11px] sm:text-xs font-medium text-[#64748B] flex items-center gap-1">
+            <Flame className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+            <span>Streak</span>
+          </p>
+          <p className="font-display text-2xl sm:text-3xl font-bold text-[#0F172A] mt-0.5 tabular-nums">
+            {summary.streak}
+            <span className="text-xs font-normal text-[#64748B] ml-1">d</span>
+          </p>
+        </div>
+
+        <div className="p-4 sm:p-5">
+          <p className="text-[11px] sm:text-xs font-medium text-[#64748B]">Taken</p>
+          <p className="font-display text-2xl sm:text-3xl font-bold text-[#0F172A] mt-0.5 tabular-nums">
             {summary.taken}
           </p>
-          <p className="text-[11px] text-[#64748B] mt-0.5 tabular-nums">
-            {summary.missed} missed · {summary.skipped} skipped
+          <p className="text-[11px] text-[#64748B] tabular-nums truncate">
+            {summary.missed} missed · {summary.skipped} skip
           </p>
         </div>
       </div>
 
-      {/* Clean Trend Chart */}
-      <section className="glass-surface rounded-3xl p-4 sm:p-6">
-        <div className="flex items-center justify-between gap-3 mb-5">
-          <h2 className="font-display text-sm sm:text-base font-semibold text-[#0F172A]">
-            Daily Trend
-          </h2>
-          <div className="inline-flex items-center gap-1 p-1 bg-white/80 border border-[#E2E8F0] rounded-full no-print">
+      {/* Interactive Daily Trend Chart */}
+      <section className="glass-surface rounded-3xl p-4 sm:p-6 space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-sm sm:text-base font-semibold text-[#0F172A] flex items-center gap-1.5">
+              <TrendingUp className="w-4 h-4 text-[#0F766E]" />
+              <span>Daily Trend</span>
+            </h2>
+            <p className="text-xs text-[#64748B] mt-0.5 tabular-nums">
+              {selectedBar
+                ? `${formatShortDate(selectedBar.date)}: ${selectedBar.taken} of ${selectedBar.scheduled} taken${
+                    selectedBar.rate !== null ? ` (${selectedBar.rate}%)` : ''
+                  }`
+                : summary.rangeAvg !== null
+                  ? `Average ${summary.rangeAvg}% · ${summary.rangeTaken}/${summary.rangeScheduled} doses in ${rangeDays} days`
+                  : 'Tap any bar to see that day'}
+            </p>
+          </div>
+          <div className="inline-flex items-center gap-1 p-1 bg-white/80 border border-[#E2E8F0] rounded-full shrink-0 no-print">
             <button
               type="button"
-              onClick={() => setRangeDays(7)}
+              onClick={() => {
+                setRangeDays(7);
+                setSelectedBarDate(null);
+              }}
               className={`liquid-press px-3 py-1 text-xs font-semibold rounded-full cursor-pointer ${
                 rangeDays === 7 ? 'bg-[#0F172A] text-white' : 'text-[#475569]'
               }`}
@@ -148,7 +252,10 @@ export function HistoryAdherenceView({ prescriptions, logsByRx }: HistoryAdheren
             </button>
             <button
               type="button"
-              onClick={() => setRangeDays(30)}
+              onClick={() => {
+                setRangeDays(30);
+                setSelectedBarDate(null);
+              }}
               className={`liquid-press px-3 py-1 text-xs font-semibold rounded-full cursor-pointer ${
                 rangeDays === 30 ? 'bg-[#0F172A] text-white' : 'text-[#475569]'
               }`}
@@ -158,26 +265,33 @@ export function HistoryAdherenceView({ prescriptions, logsByRx }: HistoryAdheren
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className={rangeDays === 30 ? 'overflow-x-auto pb-1' : ''}>
           <div
-            className="grid gap-1.5 items-end h-36 min-w-[300px]"
+            className={`grid gap-1.5 items-end h-36 ${rangeDays === 30 ? 'min-w-[460px]' : ''}`}
             style={{ gridTemplateColumns: `repeat(${series.length}, minmax(0, 1fr))` }}
           >
             {series.map((day, idx) => {
               const barPct = day.rate ?? 0;
               const showLabel = rangeDays === 7 || idx % 5 === 0 || idx === series.length - 1;
+              const isSelected = selectedBarDate === day.date;
               return (
-                <div
+                <button
                   key={day.date}
-                  className="flex flex-col items-center h-full justify-end"
-                  title={`${day.date}: ${day.taken}/${day.scheduled} taken (${
-                    day.rate === null ? 'no doses' : `${day.rate}%`
-                  })`}
+                  type="button"
+                  onClick={() => setSelectedBarDate(isSelected ? null : day.date)}
+                  title={`${day.date}: ${day.taken}/${day.scheduled} taken`}
+                  className="flex flex-col items-center h-full justify-end cursor-pointer focus:outline-none group"
                 >
-                  <div className="w-full max-w-[32px] flex-1 bg-[#0F172A]/5 rounded-t-lg flex flex-col justify-end overflow-hidden">
+                  <div
+                    className={`w-full max-w-[36px] flex-1 rounded-t-xl flex flex-col justify-end overflow-hidden transition-all ${
+                      isSelected
+                        ? 'bg-[#0F172A]/10 ring-2 ring-[#0F766E]/50'
+                        : 'bg-[#0F172A]/5 group-hover:bg-[#0F172A]/8'
+                    }`}
+                  >
                     {day.scheduled > 0 && (
                       <div
-                        className={`w-full rounded-t-lg transition-all ${
+                        className={`w-full rounded-t-xl transition-all duration-300 ${
                           barPct >= 80
                             ? 'bg-[#0F766E]'
                             : barPct >= 50
@@ -185,25 +299,122 @@ export function HistoryAdherenceView({ prescriptions, logsByRx }: HistoryAdheren
                               : barPct > 0
                                 ? 'bg-[#DC2626]'
                                 : day.missed > 0
-                                  ? 'bg-[#FECACA]'
+                                  ? 'bg-[#FCA5A5]'
                                   : 'bg-[#CBD5E1]'
                         }`}
                         style={{
                           height:
-                            barPct > 0 ? `${Math.max(8, barPct)}%` : day.missed > 0 ? '12%' : '0%',
+                            barPct > 0 ? `${Math.max(10, barPct)}%` : day.missed > 0 ? '14%' : '0%',
                         }}
                       />
                     )}
                   </div>
-                  <span className="text-[10px] font-mono text-[#64748B] mt-2 h-3 whitespace-nowrap">
+                  <span
+                    className={`text-[10px] font-mono mt-1.5 h-3 whitespace-nowrap ${
+                      isSelected ? 'text-[#0F766E] font-bold' : 'text-[#64748B]'
+                    }`}
+                  >
                     {showLabel ? day.label : ''}
                   </span>
-                </div>
+                </button>
               );
             })}
           </div>
         </div>
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#64748B] pt-2 border-t border-[#0F172A]/6">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#0F766E]" />
+            80–100% taken
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#D97706]" />
+            50–79%
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#DC2626]" />
+            Under 50% / missed
+          </span>
+        </div>
       </section>
+
+      {/* Expandable Per-Medicine Breakdown */}
+      {byMedicine.length > 0 && (
+        <section className="glass-surface rounded-3xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setByMedOpen((prev) => !prev)}
+            aria-expanded={byMedOpen}
+            className="w-full px-5 py-4 flex items-center justify-between text-left hover:bg-white/40 transition-colors cursor-pointer"
+          >
+            <div>
+              <p className="font-display text-sm sm:text-base font-semibold text-[#0F172A]">
+                By Medicine
+              </p>
+              <p className="text-xs text-[#64748B]">
+                Progress across each prescription
+              </p>
+            </div>
+            <ChevronDown
+              className={`w-4.5 h-4.5 text-[#64748B] transition-transform duration-300 ${
+                byMedOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          <div className="liquid-collapse" data-open={byMedOpen ? 'true' : 'false'}>
+            <div>
+              <div className="divide-y divide-[#0F172A]/6 border-t border-[#0F172A]/6">
+                {byMedicine.map(({ rx, taken, missed, skipped, rate }) => (
+                  <div key={rx.rxId} className="px-5 py-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[#0F172A] truncate">
+                          {rx.medicationName}{' '}
+                          <span className="font-normal text-[#64748B] tabular-nums">
+                            {rx.dosage}
+                          </span>
+                        </p>
+                        <p className="text-xs text-[#64748B] tabular-nums">
+                          {taken} taken · {missed} missed
+                          {skipped > 0 ? ` · ${skipped} skipped` : ''}
+                        </p>
+                      </div>
+                      <span
+                        className={`font-mono text-sm font-bold tabular-nums shrink-0 ${
+                          rate === null
+                            ? 'text-[#94A3B8]'
+                            : rate >= 80
+                              ? 'text-[#0F766E]'
+                              : rate >= 50
+                                ? 'text-[#B45309]'
+                                : 'text-[#B91C1C]'
+                        }`}
+                      >
+                        {rate === null ? '—' : `${rate}%`}
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-[#0F172A]/6 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          rate === null
+                            ? 'bg-transparent'
+                            : rate >= 80
+                              ? 'bg-[#0F766E]'
+                              : rate >= 50
+                                ? 'bg-[#D97706]'
+                                : 'bg-[#DC2626]'
+                        }`}
+                        style={{ width: `${rate ?? 0}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Expandable Full Dose Log */}
       <section className="glass-surface rounded-3xl overflow-hidden">

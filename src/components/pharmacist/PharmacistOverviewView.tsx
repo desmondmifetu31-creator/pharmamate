@@ -173,7 +173,7 @@ export function PharmacistOverviewView({
             className="liquid-press flex-1 sm:flex-none h-11 px-5 inline-flex items-center justify-center gap-1.5 rounded-full text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] shadow-[0_10px_24px_-10px_rgba(15,118,110,0.65)] whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-4 h-4 shrink-0" />
-            <span>New Rx</span>
+            <span>Prescribe</span>
           </button>
         </div>
       </div>

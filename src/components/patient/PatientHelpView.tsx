@@ -9,6 +9,7 @@ import {
   MessageSquare,
   PhoneCall,
   Send,
+  Share2,
   UserRound,
   Volume2,
 } from 'lucide-react';
@@ -120,18 +121,39 @@ export function PatientHelpView({
           </p>
         </div>
 
-        <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-white/80 border border-[#E2E8F0]">
-          <span className="font-mono text-xl sm:text-2xl font-bold text-[#0F172A] tracking-wider tabular-nums break-all">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl bg-white/80 border border-[#E2E8F0]">
+          <span className="font-mono text-xl sm:text-2xl font-bold text-[#0F172A] tracking-wider tabular-nums break-all select-all">
             {profile.careCode}
           </span>
-          <button
-            type="button"
-            onClick={handleCopyCode}
-            className="liquid-press h-10 px-4 inline-flex items-center gap-1.5 rounded-full bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer shrink-0"
-          >
-            {copiedCode ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-            <span>{copiedCode ? 'Copied' : 'Copy'}</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleCopyCode}
+              className="liquid-press flex-1 sm:flex-none h-10 px-4 inline-flex items-center justify-center gap-1.5 rounded-full bg-white border border-[#CBD5E1] text-[#0F172A] text-xs font-semibold cursor-pointer"
+            >
+              {copiedCode ? <Check className="w-4 h-4 text-[#15803D]" /> : <Copy className="w-4 h-4" />}
+              <span>{copiedCode ? 'Copied' : 'Copy'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const text = `Here is my Pharmamate Care Code: ${profile.careCode}. Enter this in your Pharmacist Console to connect and send my prescriptions.`;
+                if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+                  try {
+                    await navigator.share({ title: 'My Pharmamate Care Code', text });
+                    return;
+                  } catch (err) {
+                    if ((err as { name?: string })?.name === 'AbortError') return;
+                  }
+                }
+                await handleCopyCode();
+              }}
+              className="liquid-press flex-1 sm:flex-none h-10 px-4 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Share</span>
+            </button>
+          </div>
         </div>
       </section>
 

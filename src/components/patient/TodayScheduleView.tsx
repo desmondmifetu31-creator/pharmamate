@@ -11,8 +11,10 @@ import {
   Clock,
   PhoneCall,
   Plus,
+  Share2,
   SlidersHorizontal,
   Square,
+  UserPlus,
   Volume2,
   XCircle,
 } from 'lucide-react';
@@ -40,6 +42,7 @@ import {
 } from '../../lib/accessibility';
 
 interface TodayScheduleViewProps {
+  careCode: string;
   prescriptions: Prescription[];
   logsByRx: Record<string, Record<string, DoseLog>>;
   loading: boolean;
@@ -78,6 +81,7 @@ function buildSpeechSentence(slot: ScheduledDoseSlot): string {
 }
 
 export function TodayScheduleView({
+  careCode,
   prescriptions,
   logsByRx,
   loading,
@@ -95,8 +99,100 @@ export function TodayScheduleView({
   const [snoozedUntilBySlot, setSnoozedUntilBySlot] = useState<Record<string, number>>({});
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [shareNote, setShareNote] = useState<string | null>(null);
   const [heroMoreOpen, setHeroMoreOpen] = useState(false);
   const [showDoneList, setShowDoneList] = useState(false);
+
+  const handleCopyCareCode = async () => {
+    try {
+      await navigator.clipboard.writeText(careCode);
+      setCopiedCode(true);
+      setShareNote(null);
+      window.setTimeout(() => setCopiedCode(false), 2500);
+    } catch {
+      setShareNote('Long-press the code above to copy it.');
+    }
+  };
+
+  const handleShareCareCode = async () => {
+    const text = `Here is my Pharmamate Care Code: ${careCode}. Enter this in your Pharmacist Console to connect and send my prescriptions.`;
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: 'My Pharmamate Care Code', text });
+        return;
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+      }
+    }
+    await handleCopyCareCode();
+    setShareNote('Care Code copied — paste it into WhatsApp or SMS to send to your pharmacist.');
+  };
+
+  const careCodeDrawer = (
+    <section className="glass-surface rounded-3xl p-5 space-y-4">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="font-display text-base font-semibold text-[#0F172A]">
+            Connect to Your Pharmacist
+          </h2>
+          <p className="text-xs sm:text-sm text-[#64748B] mt-0.5 leading-relaxed">
+            Share this Care Code so your pharmacist can send your prescriptions and track refills
+            right here.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setConnectOpen(false)}
+          className="text-xs font-semibold text-[#64748B] hover:text-[#0F172A] px-2 py-1 rounded-lg cursor-pointer shrink-0"
+        >
+          Hide
+        </button>
+      </div>
+
+      <div className="rounded-2xl bg-white/85 border border-[#E2E8F0] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <p className="text-[11px] font-medium text-[#64748B] uppercase tracking-wider">
+            Your Care Code
+          </p>
+          <p className="font-mono text-2xl sm:text-3xl font-bold text-[#0F172A] tracking-wider tabular-nums select-all">
+            {careCode}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleCopyCareCode}
+            className="liquid-press flex-1 sm:flex-none h-10 px-4 inline-flex items-center justify-center gap-1.5 rounded-full bg-white border border-[#CBD5E1] text-[#0F172A] text-xs font-semibold cursor-pointer"
+          >
+            {copiedCode ? <Check className="w-4 h-4 text-[#15803D]" /> : null}
+            <span>{copiedCode ? 'Copied' : 'Copy'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleShareCareCode}
+            className="liquid-press flex-1 sm:flex-none h-10 px-4 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            <span>Share</span>
+          </button>
+        </div>
+      </div>
+
+      {shareNote && (
+        <p className="text-xs font-medium text-[#0F766E]" role="status">
+          {shareNote}
+        </p>
+      )}
+
+      <div className="text-xs text-[#64748B] space-y-1">
+        <p>1. Send this code to your pharmacist on WhatsApp, SMS, or in person.</p>
+        <p>2. Once they enter it, your prescriptions appear here automatically.</p>
+      </div>
+    </section>
+  );
 
   useEffect(() => {
     const id = window.setInterval(() => setNowTick(Date.now()), 30000);
@@ -224,26 +320,47 @@ export function TodayScheduleView({
 
   if (prescriptions.length === 0) {
     return (
-      <div className="glass-surface rounded-3xl p-7 sm:p-10 text-center space-y-5">
-        <div className="w-16 h-16 rounded-2xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center mx-auto">
-          <Clock className="w-8 h-8" />
+      <div className="space-y-4">
+        <div className="glass-surface rounded-3xl p-7 sm:p-10 text-center space-y-5">
+          <div className="w-16 h-16 rounded-2xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center mx-auto">
+            <Clock className="w-8 h-8" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#0F172A]">
+              No medicines yet
+            </h1>
+            <p className="text-sm sm:text-base text-[#475569] leading-relaxed max-w-md mx-auto">
+              Add your medicine manually, or connect with your pharmacist using your Care Code.
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={onAddMedication}
+              className="liquid-press h-12 px-6 inline-flex items-center justify-center gap-2 rounded-full bg-[#15803D] hover:bg-[#166534] text-white text-sm sm:text-base font-semibold shadow-[0_10px_24px_-10px_rgba(21,128,61,0.55)] cursor-pointer"
+            >
+              <Plus className="w-5 h-5" />
+              <span>Add Medicine</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setConnectOpen((prev) => !prev)}
+              aria-expanded={connectOpen}
+              className={`liquid-press h-12 px-6 inline-flex items-center justify-center gap-2 rounded-full text-sm sm:text-base font-semibold cursor-pointer ${
+                connectOpen
+                  ? 'bg-[#0F172A] text-white'
+                  : 'glass-pill text-[#0F766E] border-[#99F6E4]'
+              }`}
+            >
+              <UserPlus className="w-4.5 h-4.5" />
+              <span>Connect to Pharmacist</span>
+            </button>
+          </div>
         </div>
-        <div className="space-y-2">
-          <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#0F172A]">
-            No medicines yet
-          </h1>
-          <p className="text-sm sm:text-base text-[#475569] leading-relaxed max-w-md mx-auto">
-            Add your medicine name and prescribed time to get clear daily reminders.
-          </p>
+
+        <div className="liquid-collapse" data-open={connectOpen ? 'true' : 'false'}>
+          <div>{careCodeDrawer}</div>
         </div>
-        <button
-          type="button"
-          onClick={onAddMedication}
-          className="liquid-press h-13 px-6 inline-flex items-center justify-center gap-2 rounded-full bg-[#15803D] hover:bg-[#166534] text-white text-base font-semibold shadow-[0_10px_24px_-10px_rgba(21,128,61,0.55)] cursor-pointer"
-        >
-          <Plus className="w-5 h-5" />
-          <span>Add Medicine</span>
-        </button>
       </div>
     );
   }
@@ -266,10 +383,29 @@ export function TodayScheduleView({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setOptionsOpen((prev) => !prev)}
+            onClick={() => {
+              setConnectOpen((prev) => !prev);
+              setOptionsOpen(false);
+            }}
+            aria-expanded={connectOpen}
+            aria-label="Connect to your pharmacist"
+            className={`liquid-press h-10 px-3.5 inline-flex items-center gap-1.5 rounded-full text-xs sm:text-sm font-semibold cursor-pointer ${
+              connectOpen ? 'bg-[#0F172A] text-white' : 'glass-pill text-[#0F766E]'
+            }`}
+          >
+            <UserPlus className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">Connect</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOptionsOpen((prev) => !prev);
+              setConnectOpen(false);
+            }}
             aria-expanded={optionsOpen}
             aria-label="More options"
-            className={`liquid-press h-10 px-3.5 inline-flex items-center gap-1.5 rounded-full text-xs sm:text-sm font-semibold cursor-pointer ${
+            className={`liquid-press h-10 px-3 inline-flex items-center gap-1.5 rounded-full text-xs sm:text-sm font-semibold cursor-pointer ${
               optionsOpen ? 'bg-[#0F172A] text-white' : 'glass-pill text-[#0F172A]'
             }`}
           >
@@ -286,6 +422,11 @@ export function TodayScheduleView({
             <span>Add</span>
           </button>
         </div>
+      </div>
+
+      {/* Expandable Connect to Pharmacist Drawer */}
+      <div className="liquid-collapse" data-open={connectOpen ? 'true' : 'false'}>
+        <div>{careCodeDrawer}</div>
       </div>
 
       {/* Expandable Options Drawer (Day Switcher, Alerts, Sound) */}
@@ -380,6 +521,33 @@ export function TodayScheduleView({
           </button>
         )}
       </div>
+
+      {/* Gentle prompt to connect if patient has only self-added medicines */}
+      {!prescriptions.some((rx) => rx.pharmacyName !== 'Self-added medicine') && !connectOpen && (
+        <button
+          type="button"
+          onClick={() => {
+            setConnectOpen(true);
+            setOptionsOpen(false);
+          }}
+          className="liquid-press w-full glass-surface rounded-3xl px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/60 cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+              <UserPlus className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-[#0F172A]">Connect to your pharmacist</p>
+              <p className="text-xs text-[#64748B] truncate">
+                Share your code <span className="font-mono font-semibold">{careCode}</span> to link
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-semibold text-[#0F766E] bg-[#F0FDFA] border border-[#99F6E4] px-3 py-1.5 rounded-full shrink-0">
+            Share
+          </span>
+        </button>
+      )}
 
       {/* Overdue Alert */}
       {overdueSlots.length > 0 && (

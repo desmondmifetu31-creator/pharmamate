@@ -695,6 +695,7 @@ function PharmamateWorkspace() {
         >
           {patientTab === 'schedule' && (
             <TodayScheduleView
+              careCode={profile.careCode}
               prescriptions={prescriptions}
               logsByRx={logsByRx}
               loading={prescriptionsLoading}
@@ -760,7 +761,7 @@ function PharmamateWorkspace() {
     count?: number;
   }[] = [
     { id: 'overview', label: 'Overview', shortLabel: 'Home', icon: LayoutDashboard },
-    { id: 'issue', label: 'Issue Prescription', shortLabel: 'New Rx', icon: FilePlus2 },
+    { id: 'issue', label: 'Issue Prescription', shortLabel: 'Prescribe', icon: FilePlus2 },
     { id: 'prescriptions', label: 'Prescriptions', shortLabel: 'Meds', icon: ClipboardList },
     {
       id: 'refills',
@@ -946,7 +947,7 @@ function PharmamateWorkspace() {
                   }}
                   className="h-10 px-3.5 sm:px-4 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-full shadow-[0_6px_18px_-6px_rgba(15,118,110,0.65)] transition-all whitespace-nowrap cursor-pointer liquid-press"
                 >
-                  <span className="sm:hidden">New Rx</span>
+                  <span className="sm:hidden">Prescribe</span>
                   <span className="hidden sm:inline">New Prescription</span>
                 </button>
               )}

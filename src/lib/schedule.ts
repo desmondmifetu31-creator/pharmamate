@@ -415,7 +415,7 @@ export function exportMedicationHistoryCsv(
   };
 
   const rxById = new Map(prescriptions.map((r) => [r.rxId, r]));
-  const header = ['Date', 'Time', 'Medication', 'Dosage', 'Rx Number', 'Status', 'Note'];
+  const header = ['Date', 'Time', 'Medication', 'Dosage', 'Prescription Number', 'Status', 'Note'];
   const rows = [...logs]
     .sort((a, b) =>
       `${b.scheduledDate} ${b.scheduledTime}`.localeCompare(`${a.scheduledDate} ${a.scheduledTime}`),

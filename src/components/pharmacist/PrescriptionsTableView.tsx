@@ -127,7 +127,7 @@ export function PrescriptionsTableView({
             className="liquid-press h-10 px-4 inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-full whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>New Rx</span>
+            <span>Prescribe</span>
           </button>
         </div>
       </div>
@@ -229,7 +229,7 @@ export function PrescriptionsTableView({
                           <p className="font-mono font-medium text-[#0F172A] mt-0.5">{rx.patientCareCode}</p>
                         </div>
                         <div>
-                          <p className="text-[#64748B]">Rx #</p>
+                          <p className="text-[#64748B]">Prescription #</p>
                           <p className="font-mono font-medium text-[#0F172A] mt-0.5">{rx.rxNumber}</p>
                         </div>
                         <div>
