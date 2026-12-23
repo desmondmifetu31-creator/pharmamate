@@ -240,6 +240,36 @@ export async function ensureUserProfile(
   return mapProfile(createdProfile as DbRow);
 }
 
+/**
+ * Ensures an existing user's Care Code row is present in public.care_codes
+ * so pharmacists can always look up and connect with the patient.
+ */
+export async function ensureCareCodeRegistered(profile: UserProfile): Promise<void> {
+  const code = normalizeCareCode(profile.careCode);
+  if (!code || !PATTERNS.careCode.test(code)) return;
+
+  const { data, error: checkErr } = await supabase
+    .from('care_codes')
+    .select('code')
+    .eq('code', code)
+    .maybeSingle();
+
+  if (checkErr || data) return;
+
+  const nowIso = new Date().toISOString();
+  const { error: upsertErr } = await supabase.from('care_codes').upsert({
+    code,
+    patient_id: profile.uid,
+    display_label: makeDisplayLabel(profile.displayName || 'Patient'),
+    created_at: nowIso,
+    updated_at: nowIso,
+  });
+
+  if (upsertErr) {
+    console.error('Supabase ensureCareCodeRegistered error:', upsertErr);
+  }
+}
+
 export async function updateUserProfile(
   uid: string,
   careCode: string,
@@ -298,9 +328,24 @@ export async function updateUserProfile(
   }
 }
 
+/**
+ * Normalizes messy pasted/typed Care Codes (spaces, lowercase, missing CRX- prefix).
+ * Returns "" if input cannot form a valid CRX-XXXXXX code.
+ */
+export function normalizeCareCode(rawCode: string): string {
+  const cleaned = rawCode.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (/^CRX[A-Z0-9]{6}$/.test(cleaned)) {
+    return `CRX-${cleaned.slice(3)}`;
+  }
+  if (/^[A-Z0-9]{6}$/.test(cleaned)) {
+    return `CRX-${cleaned}`;
+  }
+  return '';
+}
+
 export async function lookupCareCode(rawCode: string): Promise<CareCodeRecord | null> {
-  const normalized = rawCode.trim().toUpperCase();
-  if (!PATTERNS.careCode.test(normalized)) {
+  const normalized = normalizeCareCode(rawCode);
+  if (!normalized || !PATTERNS.careCode.test(normalized)) {
     return null;
   }
   const { data, error } = await supabase

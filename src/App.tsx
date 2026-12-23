@@ -17,6 +17,7 @@ import {
   type AddSelfMedicationInput,
   type AuthUserSummary,
   addSelfManagedMedication,
+  ensureCareCodeRegistered,
   ensureUserProfile,
   fetchUserProfile,
   subscribeDoseLogs,
@@ -54,7 +55,10 @@ import { AddMedicationModal } from './components/patient/AddMedicationModal';
 import { TodayScheduleView } from './components/patient/TodayScheduleView';
 import { MyPrescriptionsView } from './components/patient/MyPrescriptionsView';
 import { HistoryAdherenceView } from './components/patient/HistoryAdherenceView';
-import { PharmacistOverviewView } from './components/pharmacist/PharmacistOverviewView';
+import {
+  type ConnectedPatient,
+  PharmacistOverviewView,
+} from './components/pharmacist/PharmacistOverviewView';
 import { IssuePrescriptionView } from './components/pharmacist/IssuePrescriptionView';
 import { PrescriptionsTableView } from './components/pharmacist/PrescriptionsTableView';
 import { RefillRequestsView } from './components/pharmacist/RefillRequestsView';
@@ -93,6 +97,7 @@ function PharmamateWorkspace() {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [addMedOpen, setAddMedOpen] = useState(false);
+  const [prefilledPatient, setPrefilledPatient] = useState<ConnectedPatient | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(
@@ -145,6 +150,9 @@ function PharmamateWorkspace() {
       try {
         const userProfile = await fetchUserProfile(summary.uid);
         if (active) setProfile(userProfile);
+        if (userProfile) {
+          void ensureCareCodeRegistered(userProfile);
+        }
       } catch (err) {
         console.error('Failed to hydrate profile:', err);
         if (active) {
@@ -444,6 +452,7 @@ function PharmamateWorkspace() {
     setCallTarget(null);
     setNotificationsOpen(false);
     setSettingsOpen(false);
+    setPrefilledPatient(null);
   };
 
   const handleAssignPermanentRole = async (mode: WorkspaceMode) => {
@@ -806,10 +815,10 @@ function PharmamateWorkspace() {
                 setPharmacistTab(item.id);
                 setMobileNavOpen(false);
               }}
-              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm font-medium rounded-2xl transition-all whitespace-nowrap cursor-pointer liquid-press ${
                 active
-                  ? 'bg-[#F0FDFA] text-[#0F766E]'
-                  : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
+                  ? 'bg-[#0F766E]/10 text-[#0F766E] shadow-[inset_0_0_0_1px_rgba(15,118,110,0.14)]'
+                  : 'text-[#475569] hover:bg-white/70 hover:text-[#0F172A]'
               }`}
             >
               <span className="flex items-center gap-3">
@@ -864,11 +873,11 @@ function PharmamateWorkspace() {
   );
 
   return (
-    <div className="min-h-screen bg-[#F7F9FA] text-[#0F172A] flex flex-col">
+    <div className="min-h-screen bg-gradient-to-br from-[#ECF6F3] via-[#F4F8F7] to-[#E5F1EE] text-[#0F172A] flex flex-col">
       <OfflineIndicator />
       <div className="flex-1 flex min-w-0">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex w-64 bg-white border-r border-[#E2E8F0] flex-col shrink-0 sticky top-0 h-screen no-print">
+      <aside className="hidden lg:flex w-64 bg-white/72 backdrop-blur-2xl border-r border-white/75 flex-col shrink-0 sticky top-0 h-screen no-print">
         {sidebarContent}
       </aside>
 
@@ -876,11 +885,11 @@ function PharmamateWorkspace() {
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex no-print">
           <div
-            className="absolute inset-0 bg-[#0F172A]/30"
+            className="absolute inset-0 bg-[#0F172A]/30 backdrop-blur-[2px]"
             onClick={() => setMobileNavOpen(false)}
             aria-hidden="true"
           />
-          <aside className="relative w-72 max-w-[85vw] bg-white h-dvh pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] border-r border-[#E2E8F0] shadow-xl">
+          <aside className="relative w-72 max-w-[85vw] bg-white/88 backdrop-blur-2xl h-dvh pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] border-r border-white/75 shadow-2xl">
             {sidebarContent}
           </aside>
         </div>
@@ -888,14 +897,14 @@ function PharmamateWorkspace() {
 
       {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-[#E2E8F0] pt-[env(safe-area-inset-top)] no-print">
+        <header className="sticky top-0 z-30 bg-white/70 backdrop-blur-2xl border-b border-white/70 pt-[env(safe-area-inset-top)] no-print">
           <div className="h-14 sm:h-16 px-3 sm:px-4 lg:px-8 flex items-center justify-between gap-2 sm:gap-4">
             <div className="flex items-center gap-2 sm:gap-3 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(true)}
                 aria-label="Open navigation"
-                className="lg:hidden h-10 w-10 inline-flex items-center justify-center text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-xl cursor-pointer shrink-0"
+                className="lg:hidden h-10 w-10 inline-flex items-center justify-center text-[#475569] hover:text-[#0F172A] hover:bg-white/70 rounded-2xl cursor-pointer shrink-0 liquid-press"
               >
                 <Menu className="w-5 h-5" />
               </button>
@@ -917,7 +926,7 @@ function PharmamateWorkspace() {
                 type="button"
                 onClick={() => setNotificationsOpen(true)}
                 aria-label="Open alerts and reminders"
-                className="h-10 min-w-10 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 text-xs font-medium text-[#0F172A] bg-white border border-[#E2E8F0] hover:bg-[#F8FAFC] rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                className="glass-pill h-10 min-w-10 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 text-xs font-medium text-[#0F172A] rounded-full transition-all whitespace-nowrap cursor-pointer liquid-press"
               >
                 <Bell className="w-4 h-4 text-[#475569]" />
                 <span className="hidden sm:inline">Alerts</span>
@@ -931,8 +940,11 @@ function PharmamateWorkspace() {
               {pharmacistTab !== 'issue' && (
                 <button
                   type="button"
-                  onClick={() => setPharmacistTab('issue')}
-                  className="h-10 px-3 sm:px-3.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                  onClick={() => {
+                    setPrefilledPatient(null);
+                    setPharmacistTab('issue');
+                  }}
+                  className="h-10 px-3.5 sm:px-4 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-full shadow-[0_6px_18px_-6px_rgba(15,118,110,0.65)] transition-all whitespace-nowrap cursor-pointer liquid-press"
                 >
                   <span className="sm:hidden">New Rx</span>
                   <span className="hidden sm:inline">New Prescription</span>
@@ -942,14 +954,19 @@ function PharmamateWorkspace() {
           </div>
         </header>
 
-        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-[1200px] w-full mx-auto">
+        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 pb-[calc(5.75rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-[1200px] w-full mx-auto">
           {pharmacistTab === 'overview' && (
             <PharmacistOverviewView
+              profile={profile}
               prescriptions={prescriptions}
               refillRequests={refillRequests}
-              onGoToIssue={() => setPharmacistTab('issue')}
+              onGoToIssue={(patient) => {
+                setPrefilledPatient(patient ?? null);
+                setPharmacistTab('issue');
+              }}
               onGoToRefills={() => setPharmacistTab('refills')}
               onGoToPrescriptions={() => setPharmacistTab('prescriptions')}
+              onGoToMessages={() => setPharmacistTab('messages')}
               onOpenMessages={(rx) => setMessageRx(rx)}
               onCallPatient={handleOpenCallPatient}
             />
@@ -958,7 +975,9 @@ function PharmamateWorkspace() {
           {pharmacistTab === 'issue' && (
             <IssuePrescriptionView
               profile={profile}
+              initialPatient={prefilledPatient}
               onIssued={(_rxId, medName) => {
+                setPrefilledPatient(null);
                 showToast(`${medName} prescription issued successfully.`);
                 setPharmacistTab('prescriptions');
               }}
@@ -970,7 +989,10 @@ function PharmamateWorkspace() {
               prescriptions={prescriptions}
               onOpenMessages={(rx) => setMessageRx(rx)}
               onCallPatient={handleOpenCallPatient}
-              onGoToIssue={() => setPharmacistTab('issue')}
+              onGoToIssue={() => {
+                setPrefilledPatient(null);
+                setPharmacistTab('issue');
+              }}
             />
           )}
 
@@ -990,12 +1012,12 @@ function PharmamateWorkspace() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar for Pharmacist Console */}
+      {/* Floating Apple Liquid Glass Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Pharmacist navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#E2E8F0] pb-[env(safe-area-inset-bottom)] no-print"
+        className="lg:hidden fixed bottom-2 inset-x-2.5 z-30 glass-surface rounded-3xl pb-[env(safe-area-inset-bottom)] no-print"
       >
-        <div className="px-1 h-16 grid grid-cols-5 gap-0.5 items-center">
+        <div className="px-1.5 h-16 grid grid-cols-5 gap-0.5 items-center">
           {pharmacistNavItems.map((item) => {
             const Icon = item.icon;
             const active = pharmacistTab === item.id;
@@ -1005,10 +1027,10 @@ function PharmamateWorkspace() {
                 type="button"
                 onClick={() => setPharmacistTab(item.id)}
                 aria-current={active ? 'page' : undefined}
-                className={`relative h-13 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer min-w-0 ${
+                className={`relative h-12 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all liquid-press cursor-pointer min-w-0 ${
                   active
-                    ? 'bg-[#F0FDFA] text-[#0F766E]'
-                    : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
+                    ? 'bg-[#0F766E]/12 text-[#0F766E]'
+                    : 'text-[#475569] hover:bg-white/60 hover:text-[#0F172A]'
                 }`}
               >
                 <Icon className="w-5 h-5 shrink-0" />
