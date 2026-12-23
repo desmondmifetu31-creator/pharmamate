@@ -585,7 +585,7 @@ export async function createRefillRequest(
   rx: Prescription,
   patient: UserProfile,
   patientNote: string,
-): Promise<void> {
+): Promise<string> {
   const reqId = makeSafeId('ref');
   const nowIso = new Date().toISOString();
 
@@ -606,10 +606,11 @@ export async function createRefillRequest(
 
   if (error) {
     console.error('Supabase createRefillRequest error:', error);
-    throw error;
+    throw new Error(error.message || 'Could not send refill request.');
   }
 
   notifyLocalChange('refills');
+  return reqId;
 }
 
 export async function resolveRefillRequestAtomic(
@@ -626,7 +627,36 @@ export async function resolveRefillRequestAtomic(
 
   if (error) {
     console.error('Supabase resolveRefillRequestAtomic RPC error:', error);
-    throw error;
+
+    // Fallback to direct RLS-protected updates if the RPC isn't present in schema cache
+    if (error.code === 'PGRST202' || error.code === '42883') {
+      const nowIso = new Date().toISOString();
+      const { error: reqErr } = await supabase
+        .from('refill_requests')
+        .update({ status: decision, pharmacist_note: note, updated_at: nowIso })
+        .eq('req_id', req.reqId);
+      if (reqErr) {
+        console.error('Supabase refill_requests fallback update error:', reqErr);
+        throw new Error(reqErr.message || 'Unable to update refill request.');
+      }
+
+      if (decision === 'approved' && req.status !== 'approved') {
+        const { data: rxRow, error: rxFetchErr } = await supabase
+          .from('prescriptions')
+          .select('refills_used')
+          .eq('rx_id', req.rxId)
+          .maybeSingle();
+        if (!rxFetchErr && rxRow) {
+          const nextUsed = Number((rxRow as DbRow).refills_used || 0) + 1;
+          await supabase
+            .from('prescriptions')
+            .update({ refills_used: nextUsed, updated_at: nowIso })
+            .eq('rx_id', req.rxId);
+        }
+      }
+    } else {
+      throw new Error(error.message || 'Unable to process this refill request.');
+    }
   }
 
   notifyLocalChange('refills');

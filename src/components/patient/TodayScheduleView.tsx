@@ -5,11 +5,13 @@ import {
   BellRing,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
   PhoneCall,
   Plus,
+  SlidersHorizontal,
   Square,
   Volume2,
   XCircle,
@@ -56,7 +58,7 @@ const PLAIN_FREQUENCY: Record<DosageFrequency, string> = {
   four_times_daily: 'Four times a day',
   every_12_hours: 'Every 12 hours',
   every_8_hours: 'Every 8 hours',
-  as_needed: 'Only when needed',
+  as_needed: 'When needed',
   weekly: 'Once a week',
 };
 
@@ -92,9 +94,10 @@ export function TodayScheduleView({
   const [speakingSlotKey, setSpeakingSlotKey] = useState<string | null>(null);
   const [snoozedUntilBySlot, setSnoozedUntilBySlot] = useState<Record<string, number>>({});
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [heroMoreOpen, setHeroMoreOpen] = useState(false);
   const [showDoneList, setShowDoneList] = useState(false);
 
-  // Tick every 30s so snoozed reminders re-surface automatically
   useEffect(() => {
     const id = window.setInterval(() => setNowTick(Date.now()), 30000);
     return () => {
@@ -137,9 +140,7 @@ export function TodayScheduleView({
   const laterSlots = useMemo(
     () =>
       slots.filter(
-        (s) =>
-          s.slotKey !== activeHeroSlot?.slotKey &&
-          s.status === 'upcoming',
+        (s) => s.slotKey !== activeHeroSlot?.slotKey && s.status === 'upcoming',
       ),
     [slots, activeHeroSlot],
   );
@@ -188,6 +189,7 @@ export function TodayScheduleView({
   const handleSnooze = (slot: ScheduledDoseSlot) => {
     const until = Date.now() + 15 * 60 * 1000;
     setSnoozedUntilBySlot((prev) => ({ ...prev, [slot.slotKey]: until }));
+    setHeroMoreOpen(false);
   };
 
   const handleToggleSpeak = (slot: ScheduledDoseSlot) => {
@@ -214,35 +216,34 @@ export function TodayScheduleView({
   if (loading) {
     return (
       <div className="space-y-4">
-        <div className="h-24 bg-white border-2 border-[#E2E8F0] rounded-3xl animate-pulse" />
-        <div className="h-64 bg-white border-2 border-[#E2E8F0] rounded-3xl animate-pulse" />
+        <div className="h-24 glass-surface rounded-3xl animate-pulse" />
+        <div className="h-56 glass-surface rounded-3xl animate-pulse" />
       </div>
     );
   }
 
   if (prescriptions.length === 0) {
     return (
-      <div className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl p-5 sm:p-10 text-center space-y-4 sm:space-y-5">
-        <div className="w-16 h-16 rounded-2xl bg-[#DCFCE7] text-[#15803D] flex items-center justify-center mx-auto">
+      <div className="glass-surface rounded-3xl p-7 sm:p-10 text-center space-y-5">
+        <div className="w-16 h-16 rounded-2xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center mx-auto">
           <Clock className="w-8 h-8" />
         </div>
-        <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#0F172A]">
-          Your medicines will appear here
-        </h1>
-        <p className="text-base text-[#475569] leading-relaxed max-w-md mx-auto">
-          Add the name of your medicine and the time it was prescribed to start getting clear daily
-          reminders. Prescriptions sent by your pharmacist will also show up here automatically.
-        </p>
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 pt-2">
-          <button
-            type="button"
-            onClick={onAddMedication}
-            className="h-14 px-6 inline-flex items-center justify-center gap-2.5 rounded-2xl bg-[#15803D] hover:bg-[#166534] text-white text-base font-semibold transition-colors cursor-pointer"
-          >
-            <Plus className="w-5 h-5" />
-            <span>Add Medicine</span>
-          </button>
+        <div className="space-y-2">
+          <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#0F172A]">
+            No medicines yet
+          </h1>
+          <p className="text-sm sm:text-base text-[#475569] leading-relaxed max-w-md mx-auto">
+            Add your medicine name and prescribed time to get clear daily reminders.
+          </p>
         </div>
+        <button
+          type="button"
+          onClick={onAddMedication}
+          className="liquid-press h-13 px-6 inline-flex items-center justify-center gap-2 rounded-full bg-[#15803D] hover:bg-[#166534] text-white text-base font-semibold shadow-[0_10px_24px_-10px_rgba(21,128,61,0.55)] cursor-pointer"
+        >
+          <Plus className="w-5 h-5" />
+          <span>Add Medicine</span>
+        </button>
       </div>
     );
   }
@@ -250,248 +251,288 @@ export function TodayScheduleView({
   const alertsAreOn = notificationsEnabled && notifPermission === 'granted';
 
   return (
-    <div className="space-y-4 sm:space-y-6">
-      {/* Large Readable Header + Simple Day Controls */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
-        <div>
-          <h1 className="font-display text-2xl sm:text-4xl font-bold tracking-tight text-[#0F172A]">
-            {selectedDate === todayStr ? 'Today’s Medicines' : 'Daily Medicines'}
+    <div className="space-y-4">
+      {/* Calm Header + Compact Action Pills */}
+      <div className="flex items-end justify-between gap-3 pt-1">
+        <div className="min-w-0">
+          <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#0F172A]">
+            {selectedDate === todayStr ? 'Today' : 'Schedule'}
           </h1>
-          <p className="text-sm sm:text-base text-[#475569] mt-0.5 sm:mt-1">{formatFullDate(selectedDate)}</p>
+          <p className="text-xs sm:text-sm text-[#64748B] mt-0.5 truncate">
+            {formatFullDate(selectedDate)}
+          </p>
         </div>
 
-        <div className="inline-flex items-center gap-1 p-1.5 bg-white border-2 border-[#E2E8F0] rounded-2xl self-start sm:self-auto">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setSelectedDate(addDaysToDateStr(selectedDate, -1))}
-            aria-label="Previous day"
-            className="h-11 w-11 flex items-center justify-center text-[#334155] hover:bg-[#F1F5F9] rounded-xl cursor-pointer"
-          >
-            <ChevronLeft className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setSelectedDate(todayStr)}
-            className={`h-11 px-4 text-sm font-semibold rounded-xl transition-colors cursor-pointer ${
-              selectedDate === todayStr
-                ? 'bg-[#DCFCE7] text-[#15803D]'
-                : 'text-[#475569] hover:text-[#0F172A]'
+            onClick={() => setOptionsOpen((prev) => !prev)}
+            aria-expanded={optionsOpen}
+            aria-label="More options"
+            className={`liquid-press h-10 px-3.5 inline-flex items-center gap-1.5 rounded-full text-xs sm:text-sm font-semibold cursor-pointer ${
+              optionsOpen ? 'bg-[#0F172A] text-white' : 'glass-pill text-[#0F172A]'
             }`}
           >
-            Today
+            <SlidersHorizontal className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">Options</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setSelectedDate(addDaysToDateStr(selectedDate, 1))}
-            aria-label="Next day"
-            className="h-11 w-11 flex items-center justify-center text-[#334155] hover:bg-[#F1F5F9] rounded-xl cursor-pointer"
-          >
-            <ChevronRight className="w-5 h-5" />
-          </button>
-        </div>
-      </div>
 
-      {/* Simple Progress Summary + Reminder Sound Bar */}
-      <div className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
-        <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-2xl bg-[#DCFCE7] text-[#15803D] flex items-center justify-center shrink-0">
-            <CheckCircle2 className="w-6 h-6" />
-          </div>
-          <div>
-            <p className="text-lg font-bold text-[#0F172A] tabular-nums">
-              {takenCount} of {slots.length} taken today
-            </p>
-            <p className="text-sm text-[#475569]">
-              {overdueSlots.length > 0
-                ? `${overdueSlots.length} medicine needs your attention`
-                : 'You are doing great'}
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onAddMedication}
-            className="col-span-2 sm:col-span-1 h-11 px-4 inline-flex items-center justify-center gap-2 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+            className="liquid-press h-10 px-4 inline-flex items-center gap-1.5 rounded-full bg-[#15803D] hover:bg-[#166534] text-white text-xs sm:text-sm font-semibold shadow-[0_8px_20px_-8px_rgba(21,128,61,0.55)] whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-4 h-4 shrink-0" />
-            <span>Add Medicine</span>
-          </button>
-          <button
-            type="button"
-            onClick={onEnableReminders}
-            disabled={alertsAreOn || notifPermission === 'unsupported'}
-            className={`h-11 px-3 sm:px-4 inline-flex items-center justify-center gap-2 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:cursor-default ${
-              alertsAreOn
-                ? 'bg-[#DCFCE7] text-[#15803D]'
-                : 'bg-[#0F766E] hover:bg-[#115E59] text-white'
-            }`}
-          >
-            {alertsAreOn ? <BellRing className="w-4 h-4 shrink-0" /> : <Bell className="w-4 h-4 shrink-0" />}
-            <span>{alertsAreOn ? 'Alerts On' : 'Alerts'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => playGentleReminderChime()}
-            className="h-11 px-3 sm:px-4 inline-flex items-center justify-center gap-2 rounded-xl bg-white border-2 border-[#CBD5E1] hover:bg-[#F8FAFC] text-[#0F172A] text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <Volume2 className="w-4 h-4 text-[#0F766E] shrink-0" />
-            <span>Test Sound</span>
+            <span>Add</span>
           </button>
         </div>
       </div>
 
-      {/* Prominent Missed / Overdue Medicine Alert */}
+      {/* Expandable Options Drawer (Day Switcher, Alerts, Sound) */}
+      <div className="liquid-collapse" data-open={optionsOpen ? 'true' : 'false'}>
+        <div>
+          <div className="glass-surface rounded-3xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#64748B]">Change day</span>
+              <div className="inline-flex items-center gap-1 p-1 bg-white/80 border border-[#E2E8F0] rounded-full">
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate(addDaysToDateStr(selectedDate, -1))}
+                  aria-label="Previous day"
+                  className="liquid-press h-8 w-8 flex items-center justify-center text-[#334155] hover:bg-[#F1F5F9] rounded-full cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate(todayStr)}
+                  className={`liquid-press h-8 px-3 text-xs font-semibold rounded-full cursor-pointer ${
+                    selectedDate === todayStr
+                      ? 'bg-[#DCFCE7] text-[#15803D]'
+                      : 'text-[#475569] hover:text-[#0F172A]'
+                  }`}
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate(addDaysToDateStr(selectedDate, 1))}
+                  aria-label="Next day"
+                  className="liquid-press h-8 w-8 flex items-center justify-center text-[#334155] hover:bg-[#F1F5F9] rounded-full cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#0F172A]/6">
+              <button
+                type="button"
+                onClick={onEnableReminders}
+                disabled={alertsAreOn || notifPermission === 'unsupported'}
+                className={`liquid-press h-11 px-3 inline-flex items-center justify-center gap-2 rounded-2xl text-xs sm:text-sm font-semibold whitespace-nowrap cursor-pointer disabled:cursor-default ${
+                  alertsAreOn
+                    ? 'bg-[#DCFCE7] text-[#15803D]'
+                    : 'bg-[#0F766E] hover:bg-[#115E59] text-white'
+                }`}
+              >
+                {alertsAreOn ? <BellRing className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
+                <span>{alertsAreOn ? 'Alerts On' : 'Turn On Alerts'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => playGentleReminderChime()}
+                className="liquid-press h-11 px-3 inline-flex items-center justify-center gap-2 rounded-2xl bg-white/90 border border-[#CBD5E1] text-[#0F172A] text-xs sm:text-sm font-semibold whitespace-nowrap cursor-pointer"
+              >
+                <Volume2 className="w-4 h-4 text-[#0F766E]" />
+                <span>Test Sound</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Minimal Progress Bar */}
+      <div className="glass-surface rounded-3xl px-5 py-4 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-2xl bg-[#15803D]/10 text-[#15803D] flex items-center justify-center shrink-0">
+            <CheckCircle2 className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-base font-bold text-[#0F172A] tabular-nums leading-tight">
+              {takenCount} of {slots.length} taken
+            </p>
+            <p className="text-xs text-[#64748B] mt-0.5">
+              {overdueSlots.length > 0
+                ? `${overdueSlots.length} overdue`
+                : 'On track for today'}
+            </p>
+          </div>
+        </div>
+        {selectedDate !== todayStr && (
+          <button
+            type="button"
+            onClick={() => setSelectedDate(todayStr)}
+            className="liquid-press text-xs font-semibold text-[#0F766E] bg-[#0F766E]/10 px-3 py-1.5 rounded-full cursor-pointer"
+          >
+            Back to today
+          </button>
+        )}
+      </div>
+
+      {/* Overdue Alert */}
       {overdueSlots.length > 0 && (
         <section
           role="alert"
-          className="bg-[#FEF2F2] border-2 border-[#FCA5A5] rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-3.5 sm:space-y-4"
+          className="rounded-3xl bg-[#FEF2F2]/90 backdrop-blur-xl border border-[#FCA5A5] p-5 space-y-4"
         >
           <div className="flex items-start gap-3">
-            <AlertCircle className="w-7 h-7 text-[#DC2626] shrink-0 mt-0.5" />
+            <AlertCircle className="w-6 h-6 text-[#DC2626] shrink-0 mt-0.5" />
             <div className="min-w-0">
-              <p className="text-sm font-bold text-[#B91C1C] uppercase tracking-wide">
-                Overdue Medicine
-              </p>
-              <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#7F1D1D] mt-0.5">
+              <p className="text-xs font-bold text-[#B91C1C] uppercase tracking-wider">Overdue</p>
+              <h2 className="font-display text-2xl font-bold text-[#7F1D1D] mt-0.5">
                 {overdueSlots[0].rx.medicationName}{' '}
-                <span className="font-normal">{overdueSlots[0].rx.dosage}</span>
+                <span className="font-normal text-[#991B1B]">{overdueSlots[0].rx.dosage}</span>
               </h2>
-              <p className="text-base text-[#7F1D1D] mt-1">
-                Scheduled for <span className="font-mono font-semibold tabular-nums">{formatTimeDisplay(overdueSlots[0].scheduledTime)}</span>.
-                {' '}Did you already take it?
+              <p className="text-sm text-[#7F1D1D] mt-1">
+                Due at{' '}
+                <span className="font-mono font-semibold tabular-nums">
+                  {formatTimeDisplay(overdueSlots[0].scheduledTime)}
+                </span>
               </p>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="flex flex-col sm:flex-row gap-2.5">
             <button
               type="button"
               onClick={() => handleLogDose(overdueSlots[0], 'taken')}
               disabled={savingSlotKey === overdueSlots[0].slotKey}
-              className="h-14 inline-flex items-center justify-center gap-2.5 rounded-2xl bg-[#15803D] hover:bg-[#166534] disabled:opacity-60 text-white text-lg font-bold transition-colors cursor-pointer"
+              className="liquid-press flex-1 h-13 inline-flex items-center justify-center gap-2 rounded-full bg-[#15803D] hover:bg-[#166534] disabled:opacity-60 text-white text-base font-semibold cursor-pointer"
             >
-              <Check className="w-6 h-6" />
+              <Check className="w-5 h-5" />
               <span>I Took It Now</span>
             </button>
             <button
               type="button"
               onClick={() => onCallPharmacist(overdueSlots[0].rx)}
-              className="h-14 inline-flex items-center justify-center gap-2.5 rounded-2xl bg-white border-2 border-[#FCA5A5] hover:bg-red-50 text-[#B91C1C] text-base font-semibold transition-colors cursor-pointer"
+              className="liquid-press h-13 px-5 inline-flex items-center justify-center gap-2 rounded-full bg-white/90 border border-[#FCA5A5] text-[#B91C1C] text-sm font-semibold cursor-pointer"
             >
-              <PhoneCall className="w-5 h-5" />
+              <PhoneCall className="w-4 h-4" />
               <span>Call Pharmacist</span>
             </button>
           </div>
-          {canSpeak() && (
-            <button
-              type="button"
-              onClick={() => handleToggleSpeak(overdueSlots[0])}
-              className="inline-flex items-center gap-2 text-sm font-semibold text-[#991B1B] hover:underline cursor-pointer"
-            >
-              {speakingSlotKey === overdueSlots[0].slotKey ? (
-                <Square className="w-4 h-4" />
-              ) : (
-                <Volume2 className="w-4 h-4" />
-              )}
-              <span>
-                {speakingSlotKey === overdueSlots[0].slotKey ? 'Stop reading' : 'Read this aloud'}
-              </span>
-            </button>
-          )}
         </section>
       )}
 
-      {/* Hero Next Medicine Card */}
+      {/* Calm Next Medicine Hero Card */}
       {selectedDate === todayStr && activeHeroSlot && (
         <section
           aria-label="Next medicine"
-          className={`rounded-2xl sm:rounded-3xl border-2 p-4 sm:p-7 space-y-4 sm:space-y-5 ${
+          className={`rounded-3xl p-5 sm:p-6 space-y-4 ${
             activeHeroSlot.status === 'due_soon'
-              ? 'bg-[#FFFBEB] border-[#FCD34D]'
-              : 'bg-white border-[#86EFAC]'
+              ? 'bg-[#FFFBEB]/92 backdrop-blur-xl border border-[#FCD34D] shadow-[0_12px_30px_-14px_rgba(217,119,6,0.22)]'
+              : 'glass-surface border-[#86EFAC]/70'
           }`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
             <p
-              className={`text-xs sm:text-sm font-bold uppercase tracking-wide ${
+              className={`text-xs font-bold uppercase tracking-wider ${
                 activeHeroSlot.status === 'due_soon' ? 'text-[#B45309]' : 'text-[#15803D]'
               }`}
             >
               {activeHeroSlot.status === 'due_soon'
                 ? activeHeroSlot.minutesFromNow <= 0
-                  ? 'Time to take now'
-                  : `Coming up in ${activeHeroSlot.minutesFromNow} min`
-                : 'Your next medicine'}
+                  ? 'Take now'
+                  : `In ${activeHeroSlot.minutesFromNow} min`
+                : 'Up next'}
             </p>
-            <span className="font-mono text-lg sm:text-xl font-bold text-[#0F172A] tabular-nums">
+            <span className="font-mono text-base sm:text-lg font-bold text-[#0F172A] tabular-nums">
               {formatTimeDisplay(activeHeroSlot.scheduledTime)}
             </span>
           </div>
 
           <div>
-            <h2 className="font-display text-2xl sm:text-4xl font-bold text-[#0F172A] leading-tight">
+            <h2 className="font-display text-3xl sm:text-4xl font-bold text-[#0F172A] leading-tight">
               {activeHeroSlot.rx.medicationName}
             </h2>
-            <p className="text-base sm:text-xl font-medium text-[#334155] mt-1 tabular-nums">
+            <p className="text-base text-[#475569] mt-1 tabular-nums">
               {activeHeroSlot.rx.dosage} · {FOOD_META[activeHeroSlot.rx.withFood].label}
             </p>
-            {activeHeroSlot.rx.instructions && (
-              <p className="text-sm sm:text-base text-[#475569] mt-3 leading-relaxed bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3">
-                {activeHeroSlot.rx.instructions}
-              </p>
-            )}
           </div>
 
-          <div className="space-y-2.5 sm:space-y-3">
+          <div className="space-y-2">
             <button
               type="button"
               onClick={() => handleLogDose(activeHeroSlot, 'taken')}
               disabled={savingSlotKey === activeHeroSlot.slotKey}
-              className="w-full h-14 sm:h-16 inline-flex items-center justify-center gap-2.5 rounded-2xl bg-[#15803D] hover:bg-[#166534] disabled:opacity-60 text-white text-lg sm:text-xl font-bold transition-colors cursor-pointer"
+              className="liquid-press w-full h-14 inline-flex items-center justify-center gap-2 rounded-full bg-[#15803D] hover:bg-[#166534] disabled:opacity-60 text-white text-lg font-bold shadow-[0_10px_24px_-10px_rgba(21,128,61,0.6)] cursor-pointer"
             >
-              <Check className="w-6 h-6 sm:w-7 sm:h-7" />
-              <span>
-                {savingSlotKey === activeHeroSlot.slotKey ? 'Saving...' : 'I Took It'}
-              </span>
+              <Check className="w-6 h-6" />
+              <span>{savingSlotKey === activeHeroSlot.slotKey ? 'Saving...' : 'I Took It'}</span>
             </button>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <button
-                type="button"
-                onClick={() => handleSnooze(activeHeroSlot)}
-                className="h-12 px-3 inline-flex items-center justify-center gap-2 rounded-2xl bg-white border-2 border-[#CBD5E1] hover:bg-[#F8FAFC] text-[#0F172A] text-sm font-semibold transition-colors cursor-pointer"
-              >
-                <Clock className="w-4 h-4 text-[#B45309]" />
-                <span>Remind in 15 min</span>
-              </button>
+            <button
+              type="button"
+              onClick={() => setHeroMoreOpen((prev) => !prev)}
+              aria-expanded={heroMoreOpen}
+              className="w-full h-10 inline-flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold text-[#475569] hover:text-[#0F172A] cursor-pointer"
+            >
+              <span>{heroMoreOpen ? 'Hide options' : 'More options'}</span>
+              <ChevronDown
+                className={`w-4 h-4 transition-transform duration-300 ${
+                  heroMoreOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
 
-              {canSpeak() && (
-                <button
-                  type="button"
-                  onClick={() => handleToggleSpeak(activeHeroSlot)}
-                  className="h-12 px-3 inline-flex items-center justify-center gap-2 rounded-2xl bg-white border-2 border-[#CBD5E1] hover:bg-[#F8FAFC] text-[#0F172A] text-sm font-semibold transition-colors cursor-pointer"
-                >
-                  {speakingSlotKey === activeHeroSlot.slotKey ? (
-                    <Square className="w-4 h-4 text-[#0F766E]" />
-                  ) : (
-                    <Volume2 className="w-4 h-4 text-[#0F766E]" />
+            <div className="liquid-collapse" data-open={heroMoreOpen ? 'true' : 'false'}>
+              <div>
+                <div className="pt-2 space-y-2.5 border-t border-[#0F172A]/6">
+                  {activeHeroSlot.rx.instructions && (
+                    <p className="text-sm text-[#475569] bg-white/80 rounded-2xl px-4 py-3 leading-relaxed">
+                      {activeHeroSlot.rx.instructions}
+                    </p>
                   )}
-                  <span>
-                    {speakingSlotKey === activeHeroSlot.slotKey ? 'Stop' : 'Read Aloud'}
-                  </span>
-                </button>
-              )}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSnooze(activeHeroSlot)}
+                      className="liquid-press h-11 px-3 inline-flex items-center justify-center gap-1.5 rounded-full bg-white/90 border border-[#CBD5E1] text-[#0F172A] text-xs font-semibold cursor-pointer"
+                    >
+                      <Clock className="w-4 h-4 text-[#B45309]" />
+                      <span>Snooze 15 min</span>
+                    </button>
 
-              <button
-                type="button"
-                onClick={() => onCallPharmacist(activeHeroSlot.rx)}
-                className="h-12 px-3 inline-flex items-center justify-center gap-2 rounded-2xl bg-[#F0FDFA] border-2 border-[#99F6E4] hover:bg-[#CCFBF1] text-[#0F766E] text-sm font-semibold transition-colors cursor-pointer"
-              >
-                <PhoneCall className="w-4 h-4" />
-                <span>Call Pharmacist</span>
-              </button>
+                    {canSpeak() && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSpeak(activeHeroSlot)}
+                        className="liquid-press h-11 px-3 inline-flex items-center justify-center gap-1.5 rounded-full bg-white/90 border border-[#CBD5E1] text-[#0F172A] text-xs font-semibold cursor-pointer"
+                      >
+                        {speakingSlotKey === activeHeroSlot.slotKey ? (
+                          <Square className="w-3.5 h-3.5 text-[#0F766E]" />
+                        ) : (
+                          <Volume2 className="w-4 h-4 text-[#0F766E]" />
+                        )}
+                        <span>
+                          {speakingSlotKey === activeHeroSlot.slotKey ? 'Stop' : 'Read Aloud'}
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => onCallPharmacist(activeHeroSlot.rx)}
+                      className="liquid-press h-11 px-3 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] text-xs font-semibold cursor-pointer"
+                    >
+                      <PhoneCall className="w-4 h-4" />
+                      <span>Call Pharmacist</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -499,9 +540,9 @@ export function TodayScheduleView({
 
       {/* Snoozed reminder note */}
       {activeSnoozedEntries.length > 0 && (
-        <div className="bg-[#FFFBEB] border border-[#FCD34D] rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm font-medium text-[#92400E]">
-            Reminder snoozed for {activeSnoozedEntries[0].rx.medicationName} until{' '}
+        <div className="rounded-2xl bg-[#FFFBEB]/90 border border-[#FCD34D] px-4 py-3 flex items-center justify-between gap-3">
+          <p className="text-xs sm:text-sm font-medium text-[#92400E]">
+            Snoozed {activeSnoozedEntries[0].rx.medicationName} until{' '}
             <span className="font-mono font-bold tabular-nums">
               {formatClockTime(snoozedUntilBySlot[activeSnoozedEntries[0].slotKey])}
             </span>
@@ -515,7 +556,7 @@ export function TodayScheduleView({
                 return next;
               })
             }
-            className="text-sm font-semibold text-[#B45309] hover:underline cursor-pointer"
+            className="text-xs font-semibold text-[#B45309] hover:underline whitespace-nowrap cursor-pointer"
           >
             Show now
           </button>
@@ -528,39 +569,35 @@ export function TodayScheduleView({
         overdueSlots.length === 0 &&
         !activeHeroSlot &&
         activeSnoozedEntries.length === 0 && (
-          <div className="bg-[#DCFCE7] border-2 border-[#86EFAC] rounded-2xl sm:rounded-3xl p-6 sm:p-8 text-center space-y-2">
-            <CheckCircle2 className="w-12 h-12 text-[#15803D] mx-auto" />
+          <div className="rounded-3xl bg-[#DCFCE7]/90 border border-[#86EFAC] p-7 text-center space-y-2">
+            <CheckCircle2 className="w-11 h-11 text-[#15803D] mx-auto" />
             <h2 className="font-display text-2xl font-bold text-[#14532D]">
               All done for today
             </h2>
-            <p className="text-base text-[#166534]">
-              You have finished every medicine on your list for today.
+            <p className="text-sm text-[#166534]">
+              Every medicine for today is finished.
             </p>
           </div>
         )}
 
       {actionError && (
-        <p className="text-base font-medium text-[#B91C1C]" role="alert">
+        <p className="text-sm font-medium text-[#B91C1C]" role="alert">
           {actionError}
         </p>
       )}
 
       {slots.length === 0 ? (
-        <div className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl p-6 sm:p-8 text-center">
-          <p className="text-lg font-bold text-[#0F172A]">No medicines scheduled for this day</p>
-          <p className="text-base text-[#475569] mt-1">
-            Tap Today above to see your regular schedule.
-          </p>
+        <div className="glass-surface rounded-3xl p-8 text-center">
+          <p className="text-base font-semibold text-[#0F172A]">Nothing scheduled for this day</p>
         </div>
       ) : (
-        <div className="space-y-5">
-          {/* Right Now / Other Overdue */}
+        <div className="space-y-4">
           {rightNowSlots.length > 0 && (
-            <section className="space-y-3">
-              <h2 className="font-display text-xl font-bold text-[#0F172A]">
-                Also Needs Attention
+            <section className="space-y-2.5">
+              <h2 className="font-display text-base font-bold text-[#0F172A] px-1">
+                Also Due
               </h2>
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 {rightNowSlots.map((slot) => (
                   <SimpleDoseCard
                     key={slot.slotKey}
@@ -578,13 +615,12 @@ export function TodayScheduleView({
             </section>
           )}
 
-          {/* Later Today */}
           {laterSlots.length > 0 && (
-            <section className="space-y-3">
-              <h2 className="font-display text-xl font-bold text-[#0F172A]">
+            <section className="space-y-2.5">
+              <h2 className="font-display text-base font-bold text-[#0F172A] px-1">
                 Later Today
               </h2>
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 {laterSlots.map((slot) => (
                   <SimpleDoseCard
                     key={slot.slotKey}
@@ -602,71 +638,76 @@ export function TodayScheduleView({
             </section>
           )}
 
-          {/* Done Today */}
+          {/* Smooth Expandable Done Today */}
           {doneSlots.length > 0 && (
-            <section className="bg-white border-2 border-[#E2E8F0] rounded-3xl overflow-hidden">
+            <section className="glass-surface rounded-3xl overflow-hidden">
               <button
                 type="button"
                 onClick={() => setShowDoneList((prev) => !prev)}
-                className="w-full px-4 sm:px-6 py-4 flex items-center justify-between text-left hover:bg-[#F8FAFC] transition-colors cursor-pointer"
+                aria-expanded={showDoneList}
+                className="w-full px-5 py-4 flex items-center justify-between text-left hover:bg-white/40 transition-colors cursor-pointer"
               >
-                <span className="font-display text-lg font-bold text-[#0F172A]">
-                  Done Today ({doneSlots.length})
+                <span className="font-display text-sm sm:text-base font-semibold text-[#0F172A]">
+                  Completed ({doneSlots.length})
                 </span>
-                <span className="text-sm font-semibold text-[#0F766E]">
-                  {showDoneList ? 'Hide' : 'Show'}
-                </span>
+                <ChevronDown
+                  className={`w-4.5 h-4.5 text-[#64748B] transition-transform duration-300 ${
+                    showDoneList ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
 
-              {showDoneList && (
-                <div className="divide-y divide-[#E2E8F0] border-t border-[#E2E8F0]">
-                  {doneSlots.map((slot) => (
-                    <div
-                      key={slot.slotKey}
-                      className="px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                      <div>
-                        <p className="text-lg font-bold text-[#0F172A]">
-                          {slot.rx.medicationName}{' '}
-                          <span className="font-normal text-[#475569]">{slot.rx.dosage}</span>
-                        </p>
-                        <p className="text-sm text-[#64748B] font-mono tabular-nums">
-                          {formatTimeDisplay(slot.scheduledTime)}
-                        </p>
-                      </div>
+              <div className="liquid-collapse" data-open={showDoneList ? 'true' : 'false'}>
+                <div>
+                  <div className="divide-y divide-[#0F172A]/6 border-t border-[#0F172A]/6">
+                    {doneSlots.map((slot) => (
+                      <div
+                        key={slot.slotKey}
+                        className="px-5 py-3.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-[#0F172A] truncate">
+                            {slot.rx.medicationName}{' '}
+                            <span className="font-normal text-[#64748B]">{slot.rx.dosage}</span>
+                          </p>
+                          <p className="text-xs text-[#64748B] font-mono tabular-nums">
+                            {formatTimeDisplay(slot.scheduledTime)}
+                          </p>
+                        </div>
 
-                      <div className="flex items-center gap-3">
-                        {slot.status === 'taken' && (
-                          <span className="inline-flex items-center gap-1.5 text-base font-bold text-[#15803D]">
-                            <Check className="w-5 h-5" />
-                            <span>Taken</span>
-                          </span>
-                        )}
-                        {slot.status === 'missed' && (
-                          <span className="inline-flex items-center gap-1.5 text-base font-bold text-[#B91C1C]">
-                            <XCircle className="w-5 h-5" />
-                            <span>Missed</span>
-                          </span>
-                        )}
-                        {slot.status === 'skipped' && (
-                          <span className="text-base font-semibold text-[#475569]">Skipped</span>
-                        )}
+                        <div className="flex items-center gap-2 shrink-0">
+                          {slot.status === 'taken' && (
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
+                              <Check className="w-4 h-4" />
+                              <span>Taken</span>
+                            </span>
+                          )}
+                          {slot.status === 'missed' && (
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B91C1C]">
+                              <XCircle className="w-4 h-4" />
+                              <span>Missed</span>
+                            </span>
+                          )}
+                          {slot.status === 'skipped' && (
+                            <span className="text-xs font-semibold text-[#64748B]">Skipped</span>
+                          )}
 
-                        {slot.status !== 'taken' && (
-                          <button
-                            type="button"
-                            onClick={() => handleLogDose(slot, 'taken')}
-                            disabled={savingSlotKey === slot.slotKey}
-                            className="h-11 px-4 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold cursor-pointer"
-                          >
-                            Mark Taken
-                          </button>
-                        )}
+                          {slot.status !== 'taken' && (
+                            <button
+                              type="button"
+                              onClick={() => handleLogDose(slot, 'taken')}
+                              disabled={savingSlotKey === slot.slotKey}
+                              className="liquid-press h-8 px-3 rounded-full bg-[#15803D] text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Taken
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              )}
+              </div>
             </section>
           )}
         </div>
@@ -696,70 +737,85 @@ function SimpleDoseCard({
   onSpeak,
   onCall,
 }: SimpleDoseCardProps) {
+  const [moreOpen, setMoreOpen] = useState(false);
+
   return (
-    <div className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-3.5 sm:space-y-4">
+    <div className="glass-surface rounded-3xl p-4 sm:p-5 space-y-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="font-mono text-sm sm:text-base font-bold text-[#0F766E] tabular-nums">
+          <p className="font-mono text-xs font-bold text-[#0F766E] tabular-nums">
             {formatTimeDisplay(slot.scheduledTime)}
           </p>
-          <h3 className="font-display text-xl sm:text-2xl font-bold text-[#0F172A] mt-0.5 break-words">
+          <h3 className="font-display text-lg sm:text-xl font-bold text-[#0F172A] mt-0.5 break-words">
             {slot.rx.medicationName}{' '}
-            <span className="font-normal text-[#475569] tabular-nums">{slot.rx.dosage}</span>
+            <span className="font-normal text-[#64748B] tabular-nums">{slot.rx.dosage}</span>
           </h3>
-          <p className="text-base text-[#475569] mt-1">
-            {FOOD_META[slot.rx.withFood].label} · {PLAIN_FREQUENCY[slot.rx.frequency]}
+          <p className="text-xs sm:text-sm text-[#64748B] mt-0.5">
+            {FOOD_META[slot.rx.withFood].shortLabel} · {PLAIN_FREQUENCY[slot.rx.frequency]}
           </p>
         </div>
 
-        {canSpeak() && (
-          <button
-            type="button"
-            onClick={onSpeak}
-            aria-label={speaking ? 'Stop reading' : 'Read medicine aloud'}
-            className="h-12 w-12 shrink-0 flex items-center justify-center rounded-2xl bg-[#F0FDFA] text-[#0F766E] hover:bg-[#CCFBF1] transition-colors cursor-pointer"
-          >
-            {speaking ? <Square className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
-          </button>
-        )}
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <button
           type="button"
           onClick={onTake}
           disabled={saving}
-          className="h-13 inline-flex items-center justify-center gap-2 rounded-2xl bg-[#15803D] hover:bg-[#166534] disabled:opacity-60 text-white text-base font-semibold transition-colors cursor-pointer"
+          className="liquid-press h-10 px-4 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#15803D] hover:bg-[#166534] disabled:opacity-60 text-white text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <Check className="w-5 h-5" />
-          <span>{saving ? 'Saving...' : 'I Took It'}</span>
+          <Check className="w-4 h-4" />
+          <span>{saving ? '...' : 'Take'}</span>
         </button>
+      </div>
 
-        <div className="grid grid-cols-3 gap-2">
-          <button
-            type="button"
-            onClick={onSkip}
-            disabled={saving}
-            className="h-13 rounded-2xl bg-white border-2 border-[#CBD5E1] hover:bg-[#F8FAFC] text-[#334155] text-sm font-semibold transition-colors cursor-pointer"
-          >
-            Skip
-          </button>
-          <button
-            type="button"
-            onClick={onMissed}
-            disabled={saving}
-            className="h-13 rounded-2xl bg-white border-2 border-[#CBD5E1] hover:bg-red-50 hover:text-[#B91C1C] text-[#334155] text-sm font-semibold transition-colors cursor-pointer"
-          >
-            Missed
-          </button>
-          <button
-            type="button"
-            onClick={onCall}
-            aria-label="Call pharmacist"
-            className="h-13 rounded-2xl bg-[#F0FDFA] border-2 border-[#99F6E4] hover:bg-[#CCFBF1] text-[#0F766E] flex items-center justify-center transition-colors cursor-pointer"
-          >
-            <PhoneCall className="w-5 h-5" />
-          </button>
+      <button
+        type="button"
+        onClick={() => setMoreOpen((prev) => !prev)}
+        aria-expanded={moreOpen}
+        className="inline-flex items-center gap-1 text-xs font-semibold text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+      >
+        <span>{moreOpen ? 'Hide' : 'More'}</span>
+        <ChevronDown
+          className={`w-3.5 h-3.5 transition-transform duration-300 ${moreOpen ? 'rotate-180' : ''}`}
+        />
+      </button>
+
+      <div className="liquid-collapse" data-open={moreOpen ? 'true' : 'false'}>
+        <div>
+          <div className="pt-2 border-t border-[#0F172A]/6 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={onSkip}
+              disabled={saving}
+              className="liquid-press flex-1 h-9 px-3 rounded-full bg-white/90 border border-[#CBD5E1] text-[#334155] text-xs font-semibold cursor-pointer"
+            >
+              Skip
+            </button>
+            <button
+              type="button"
+              onClick={onMissed}
+              disabled={saving}
+              className="liquid-press flex-1 h-9 px-3 rounded-full bg-white/90 border border-[#CBD5E1] hover:bg-red-50 hover:text-[#B91C1C] text-[#334155] text-xs font-semibold cursor-pointer"
+            >
+              Missed
+            </button>
+            {canSpeak() && (
+              <button
+                type="button"
+                onClick={onSpeak}
+                className="liquid-press flex-1 h-9 px-3 inline-flex items-center justify-center gap-1 rounded-full bg-white/90 border border-[#CBD5E1] text-[#0F766E] text-xs font-semibold cursor-pointer"
+              >
+                {speaking ? <Square className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                <span>{speaking ? 'Stop' : 'Read'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onCall}
+              className="liquid-press flex-1 h-9 px-3 inline-flex items-center justify-center gap-1 rounded-full bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] text-xs font-semibold cursor-pointer"
+            >
+              <PhoneCall className="w-3.5 h-3.5" />
+              <span>Call</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

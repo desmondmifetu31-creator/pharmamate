@@ -5,9 +5,10 @@ import { resolveRefillRequestAtomic } from '../../lib/dataService';
 
 interface RefillRequestsViewProps {
   requests: RefillRequest[];
+  onResolved?: (message: string) => void;
 }
 
-export function RefillRequestsView({ requests }: RefillRequestsViewProps) {
+export function RefillRequestsView({ requests, onResolved }: RefillRequestsViewProps) {
   const [filter, setFilter] = useState<'all' | RefillStatus>('pending');
   const [notesById, setNotesById] = useState<Record<string, string>>({});
   const [noteOpenId, setNoteOpenId] = useState<string | null>(null);
@@ -24,8 +25,18 @@ export function RefillRequestsView({ requests }: RefillRequestsViewProps) {
     setError(null);
     try {
       await resolveRefillRequestAtomic(req, decision, notesById[req.reqId] ?? '');
-    } catch {
-      setError('Unable to process this refill request. Verify remaining refills are available.');
+      onResolved?.(
+        decision === 'approved'
+          ? `Approved refill for ${req.medicationName} (${req.patientName}).`
+          : `Declined refill for ${req.medicationName} (${req.patientName}).`,
+      );
+    } catch (err) {
+      const detail = err instanceof Error && err.message ? err.message : '';
+      setError(
+        detail
+          ? `Could not update refill request: ${detail}`
+          : 'Unable to process this refill request right now. Please try again.',
+      );
     } finally {
       setProcessingId(null);
     }
@@ -125,7 +136,7 @@ export function RefillRequestsView({ requests }: RefillRequestsViewProps) {
                         className="liquid-press flex-1 sm:flex-none h-10 px-4 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 rounded-full whitespace-nowrap cursor-pointer"
                       >
                         <Check className="w-3.5 h-3.5" />
-                        <span>Approve</span>
+                        <span>{processingId === req.reqId ? 'Saving...' : 'Approve'}</span>
                       </button>
                       <button
                         type="button"
@@ -134,7 +145,7 @@ export function RefillRequestsView({ requests }: RefillRequestsViewProps) {
                         className="liquid-press flex-1 sm:flex-none h-10 px-4 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-[#B91C1C] bg-white/90 border border-red-200 hover:bg-red-50 disabled:opacity-60 rounded-full whitespace-nowrap cursor-pointer"
                       >
                         <XCircle className="w-3.5 h-3.5" />
-                        <span>Decline</span>
+                        <span>{processingId === req.reqId ? 'Saving...' : 'Decline'}</span>
                       </button>
                       <button
                         type="button"

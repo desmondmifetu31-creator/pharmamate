@@ -3,6 +3,7 @@ import {
   Bell,
   BellRing,
   Check,
+  ChevronDown,
   Copy,
   LogOut,
   MessageSquare,
@@ -45,8 +46,10 @@ export function PatientHelpView({
   const [copiedCode, setCopiedCode] = useState(false);
   const [chimePlayed, setChimePlayed] = useState(false);
   const [sendingTestPush, setSendingTestPush] = useState(false);
+  const [soundOpen, setSoundOpen] = useState(false);
+  const [messagesOpen, setMessagesOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
 
-  // Deduplicate pharmacies/pharmacists so elderly patients see simple contact cards
   const contacts = useMemo(() => {
     const seen = new Map<string, Prescription>();
     for (const rx of prescriptions) {
@@ -100,274 +103,299 @@ export function PatientHelpView({
   const alertsAreOn = notificationsEnabled && browserNotifPermission === 'granted';
 
   return (
-    <div className="space-y-4 sm:space-y-6">
-      <div>
-        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0F172A]">
-          Call &amp; Help
-        </h1>
-        <p className="text-sm sm:text-base text-[#475569] mt-0.5 sm:mt-1">
-          Reach your pharmacist directly or adjust your reminder sound.
+    <div className="space-y-4">
+      <div className="pt-1">
+        <h1 className="font-display text-3xl font-bold tracking-tight text-[#0F172A]">Help</h1>
+        <p className="text-xs sm:text-sm text-[#64748B] mt-0.5">
+          Your Care Code, pharmacist contact, and settings.
         </p>
       </div>
 
-      {/* Direct Call Section */}
-      <section className="space-y-4">
-        <h2 className="font-display text-xl font-bold text-[#0F172A]">
-          Call Your Pharmacist
-        </h2>
-
-        {contacts.length === 0 ? (
-          <div className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-3.5 sm:space-y-4">
-            <p className="text-lg font-semibold text-[#0F172A]">
-              No pharmacist connected yet
-            </p>
-            <p className="text-base text-[#475569] leading-relaxed">
-              Share your Care Code below with your pharmacy, or add a phone number in your Profile
-              so you can call anytime.
-            </p>
-            <button
-              type="button"
-              onClick={() => onCallPharmacist(null)}
-              className="w-full h-14 inline-flex items-center justify-center gap-3 rounded-2xl bg-[#15803D] hover:bg-[#166534] text-white text-base font-semibold transition-colors cursor-pointer"
-            >
-              <PhoneCall className="w-5 h-5" />
-              <span>View Call Options</span>
-            </button>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {contacts.map((rx) => (
-              <div
-                key={`${rx.pharmacistId}_${rx.pharmacyName}`}
-                className="bg-white border-2 border-[#BBF7D0] rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-3.5 sm:space-y-4"
-              >
-                <div>
-                  <p className="text-sm font-semibold text-[#15803D]">
-                    {rx.pharmacyName || 'Your Pharmacy'}
-                  </p>
-                  <p className="font-display text-xl sm:text-2xl font-bold text-[#0F172A] mt-0.5 break-words">
-                    {rx.pharmacistName}
-                  </p>
-                  {rx.pharmacistPhone ? (
-                    <p className="font-mono text-xl font-semibold text-[#0F172A] tabular-nums mt-1">
-                      {rx.pharmacistPhone}
-                    </p>
-                  ) : (
-                    <p className="text-sm text-[#64748B] mt-1">
-                      No phone number listed yet — send a message below.
-                    </p>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => onCallPharmacist(rx)}
-                    className="h-14 inline-flex items-center justify-center gap-2.5 rounded-2xl bg-[#15803D] hover:bg-[#166534] text-white text-base font-semibold transition-colors cursor-pointer"
-                  >
-                    <PhoneCall className="w-5 h-5" />
-                    <span>Call Pharmacist</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenMessages(rx)}
-                    className="h-14 inline-flex items-center justify-center gap-2.5 rounded-2xl bg-[#F0FDFA] hover:bg-[#CCFBF1] text-[#0F766E] border-2 border-[#99F6E4] text-base font-semibold transition-colors cursor-pointer"
-                  >
-                    <MessageSquare className="w-5 h-5" />
-                    <span>Send Message</span>
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Care Code Card */}
-      <section className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-3.5 sm:space-y-4">
+      {/* Primary Care Code Card */}
+      <section className="glass-surface rounded-3xl p-5 space-y-3">
         <div>
-          <h2 className="font-display text-lg sm:text-xl font-bold text-[#0F172A]">Your Care Code</h2>
-          <p className="text-sm sm:text-base text-[#475569] mt-1">
-            Give this code to your pharmacist so they can send your medicines right here.
+          <h2 className="font-display text-base font-semibold text-[#0F172A]">Your Care Code</h2>
+          <p className="text-xs text-[#64748B] mt-0.5">
+            Share this code with your pharmacist so they can connect with you.
           </p>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 p-3.5 sm:p-4 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
-          <span className="font-mono text-xl sm:text-3xl font-bold text-[#0F172A] tracking-wider tabular-nums break-all">
+        <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-white/80 border border-[#E2E8F0]">
+          <span className="font-mono text-xl sm:text-2xl font-bold text-[#0F172A] tracking-wider tabular-nums break-all">
             {profile.careCode}
           </span>
           <button
             type="button"
             onClick={handleCopyCode}
-            className="h-12 px-5 inline-flex items-center justify-center gap-2 rounded-xl bg-white border-2 border-[#CBD5E1] hover:bg-[#F1F5F9] text-[#0F172A] text-base font-semibold transition-colors cursor-pointer shrink-0"
+            className="liquid-press h-10 px-4 inline-flex items-center gap-1.5 rounded-full bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer shrink-0"
           >
-            {copiedCode ? (
-              <Check className="w-5 h-5 text-[#15803D]" />
-            ) : (
-              <Copy className="w-5 h-5" />
-            )}
-            <span>{copiedCode ? 'Copied' : 'Copy Code'}</span>
+            {copiedCode ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+            <span>{copiedCode ? 'Copied' : 'Copy'}</span>
           </button>
         </div>
       </section>
 
-      {/* Install Pharmamate App Card */}
-      <PWAInstallButton variant="card" />
-
-      {/* Reminder Sound & Voice Help */}
-      <section className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-3.5 sm:space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h2 className="font-display text-lg sm:text-xl font-bold text-[#0F172A]">
-              Reminders &amp; Sound
-            </h2>
-            <p className="text-sm sm:text-base text-[#475569] mt-1">
-              Get real background alerts and a gentle chime when it is time to take your medicine.
-            </p>
-          </div>
-          {pushActive && (
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#15803D] bg-[#DCFCE7] border border-[#86EFAC] rounded-lg px-2.5 py-1">
-              <BellRing className="w-3.5 h-3.5" />
-              <span>Background alerts active</span>
-            </span>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <button
-            type="button"
-            onClick={onEnableNotifications}
-            disabled={(alertsAreOn && pushActive) || browserNotifPermission === 'unsupported'}
-            className={`h-14 inline-flex items-center justify-center gap-2.5 rounded-2xl text-base font-semibold transition-colors cursor-pointer disabled:cursor-default ${
-              alertsAreOn && pushActive
-                ? 'bg-[#DCFCE7] text-[#15803D] border-2 border-[#86EFAC]'
-                : 'bg-[#0F766E] hover:bg-[#115E59] text-white'
-            }`}
-          >
-            {alertsAreOn && pushActive ? (
-              <BellRing className="w-5 h-5" />
-            ) : (
-              <Bell className="w-5 h-5" />
-            )}
-            <span>
-              {alertsAreOn && pushActive
-                ? 'Alerts Are On'
-                : browserNotifPermission === 'unsupported'
-                  ? 'Alerts Not Supported'
-                  : alertsAreOn
-                    ? 'Activate Background Alerts'
-                    : 'Turn On Reminders'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleTestChime}
-            className="h-14 inline-flex items-center justify-center gap-2.5 rounded-2xl bg-white border-2 border-[#CBD5E1] hover:bg-[#F8FAFC] text-[#0F172A] text-base font-semibold transition-colors cursor-pointer"
-          >
-            <Volume2 className="w-5 h-5 text-[#0F766E]" />
-            <span>{chimePlayed ? 'Playing Chime...' : 'Test Chime Sound'}</span>
-          </button>
-        </div>
-
-        {alertsAreOn && (
-          <button
-            type="button"
-            onClick={handleTestPush}
-            disabled={sendingTestPush}
-            className="w-full h-12 inline-flex items-center justify-center gap-2 rounded-2xl bg-[#F0FDFA] border-2 border-[#99F6E4] hover:bg-[#CCFBF1] text-[#0F766E] text-sm font-semibold transition-colors disabled:opacity-60 cursor-pointer"
-          >
-            <Send className="w-4 h-4" />
-            <span>{sendingTestPush ? 'Sending Test Alert...' : 'Send Test Alert to This Device'}</span>
-          </button>
-        )}
-
-        {canSpeak() && (
-          <button
-            type="button"
-            onClick={handleTestVoice}
-            className="w-full h-12 inline-flex items-center justify-center gap-2 rounded-2xl bg-[#F8FAFC] border border-[#CBD5E1] hover:bg-[#F1F5F9] text-[#0F172A] text-sm font-semibold transition-colors cursor-pointer"
-          >
-            <Volume2 className="w-4 h-4" />
-            <span>Test Read-Aloud Voice</span>
-          </button>
-        )}
-
-        <p className="text-xs text-[#64748B] leading-relaxed">
-          Background reminders work best on Android and desktop when installed, and on iPhone after
-          adding Pharmamate to your Home Screen. An internet connection is required to receive push
-          alerts.
-        </p>
-      </section>
-
-      {/* Profile & Phone Shortcut */}
-      <section className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 sm:gap-4">
-        <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
-          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-[#F1F5F9] text-[#334155] flex items-center justify-center shrink-0">
-            <UserRound className="w-5 h-5 sm:w-6 sm:h-6" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-base sm:text-lg font-bold text-[#0F172A] truncate">{profile.displayName}</p>
-            <p className="text-xs sm:text-sm text-[#475569]">
-              {profile.phoneNumber ? `Phone: ${profile.phoneNumber}` : 'Add your phone number so your pharmacist can call you'}
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={onOpenProfile}
-          className="w-full sm:w-auto h-12 px-5 rounded-2xl bg-white border-2 border-[#CBD5E1] hover:bg-[#F8FAFC] text-[#0F172A] text-base font-semibold transition-colors whitespace-nowrap cursor-pointer"
-        >
-          Edit Profile
-        </button>
-      </section>
-
-      {/* Recent Medicine Message Threads */}
-      {pharmacistPrescriptions.length > 0 && (
-        <section className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl overflow-hidden">
-          <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[#E2E8F0]">
-            <h2 className="font-display text-lg font-bold text-[#0F172A]">
-              Ask About a Medicine
-            </h2>
-          </div>
-          <div className="divide-y divide-[#E2E8F0]">
-            {pharmacistPrescriptions.slice(0, 6).map((rx) => (
-              <div
-                key={rx.rxId}
-                className="px-4 sm:px-6 py-3.5 sm:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="min-w-0">
-                  <p className="text-base font-bold text-[#0F172A] break-words">
-                    {rx.medicationName}{' '}
-                    <span className="font-normal text-[#475569]">{rx.dosage}</span>
+      {/* Connected Pharmacist Call Card(s) */}
+      {contacts.length > 0 && (
+        <section className="space-y-3">
+          {contacts.map((rx) => (
+            <div
+              key={`${rx.pharmacistId}_${rx.pharmacyName}`}
+              className="glass-surface rounded-3xl p-5 space-y-3.5"
+            >
+              <div>
+                <p className="text-xs font-semibold text-[#15803D]">
+                  {rx.pharmacyName || 'Your Pharmacy'}
+                </p>
+                <p className="font-display text-xl font-bold text-[#0F172A] mt-0.5 break-words">
+                  {rx.pharmacistName}
+                </p>
+                {rx.pharmacistPhone && (
+                  <p className="font-mono text-sm font-semibold text-[#475569] tabular-nums mt-0.5">
+                    {rx.pharmacistPhone}
                   </p>
-                  <p className="text-sm text-[#64748B]">
-                    {rx.pharmacistName} · {rx.pharmacyName}
-                  </p>
-                </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onCallPharmacist(rx)}
+                  className="liquid-press flex-1 h-11 inline-flex items-center justify-center gap-2 rounded-full bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold cursor-pointer"
+                >
+                  <PhoneCall className="w-4 h-4" />
+                  <span>Call</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => onOpenMessages(rx)}
-                  className="w-full sm:w-auto h-11 px-4 inline-flex items-center justify-center gap-2 rounded-xl bg-[#F0FDFA] hover:bg-[#CCFBF1] text-[#0F766E] text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  className="liquid-press flex-1 h-11 inline-flex items-center justify-center gap-2 rounded-full bg-[#F0FDFA] text-[#0F766E] border border-[#99F6E4] text-sm font-semibold cursor-pointer"
                 >
                   <MessageSquare className="w-4 h-4" />
                   <span>Message</span>
                 </button>
               </div>
-            ))}
-          </div>
+            </div>
+          ))}
         </section>
       )}
 
-      {/* Account Sign Out (easy to reach on mobile phones) */}
-      <button
-        type="button"
-        onClick={onSignOut}
-        className="w-full h-14 inline-flex items-center justify-center gap-2.5 rounded-2xl bg-white border-2 border-[#E2E8F0] hover:bg-red-50 hover:border-red-200 text-[#B91C1C] text-base font-semibold transition-colors cursor-pointer"
-      >
-        <LogOut className="w-5 h-5" />
-        <span>Sign Out</span>
-      </button>
+      {/* Expandable Settings Sections */}
+      <div className="space-y-3">
+        {/* 1. Reminders & Sound */}
+        <section className="glass-surface rounded-3xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setSoundOpen((prev) => !prev)}
+            aria-expanded={soundOpen}
+            className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/40 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-2xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+                {alertsAreOn ? <BellRing className="w-4.5 h-4.5" /> : <Bell className="w-4.5 h-4.5" />}
+              </div>
+              <div className="min-w-0">
+                <p className="font-display text-sm sm:text-base font-semibold text-[#0F172A]">
+                  Reminders &amp; Sound
+                </p>
+                <p className="text-xs text-[#64748B]">
+                  {alertsAreOn && pushActive
+                    ? 'Background alerts active'
+                    : alertsAreOn
+                      ? 'Alerts on'
+                      : 'Tap to turn on alerts'}
+                </p>
+              </div>
+            </div>
+            <ChevronDown
+              className={`w-4.5 h-4.5 text-[#64748B] shrink-0 transition-transform duration-300 ${
+                soundOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          <div className="liquid-collapse" data-open={soundOpen ? 'true' : 'false'}>
+            <div>
+              <div className="px-5 pb-5 pt-3 border-t border-[#0F172A]/6 space-y-2.5">
+                <button
+                  type="button"
+                  onClick={onEnableNotifications}
+                  disabled={(alertsAreOn && pushActive) || browserNotifPermission === 'unsupported'}
+                  className={`liquid-press w-full h-11 px-4 inline-flex items-center justify-center gap-2 rounded-full text-sm font-semibold cursor-pointer disabled:cursor-default ${
+                    alertsAreOn && pushActive
+                      ? 'bg-[#DCFCE7] text-[#15803D]'
+                      : 'bg-[#0F766E] hover:bg-[#115E59] text-white'
+                  }`}
+                >
+                  {alertsAreOn && pushActive ? (
+                    <BellRing className="w-4 h-4" />
+                  ) : (
+                    <Bell className="w-4 h-4" />
+                  )}
+                  <span>
+                    {alertsAreOn && pushActive
+                      ? 'Alerts Are On'
+                      : browserNotifPermission === 'unsupported'
+                        ? 'Not Supported on This Device'
+                        : 'Turn On Reminders'}
+                  </span>
+                </button>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleTestChime}
+                    className="liquid-press h-10 px-4 inline-flex items-center justify-center gap-1.5 rounded-full bg-white/90 border border-[#CBD5E1] text-[#0F172A] text-xs font-semibold cursor-pointer"
+                  >
+                    <Volume2 className="w-4 h-4 text-[#0F766E]" />
+                    <span>{chimePlayed ? 'Playing...' : 'Test Chime'}</span>
+                  </button>
+                  {canSpeak() && (
+                    <button
+                      type="button"
+                      onClick={handleTestVoice}
+                      className="liquid-press h-10 px-4 inline-flex items-center justify-center gap-1.5 rounded-full bg-white/90 border border-[#CBD5E1] text-[#0F172A] text-xs font-semibold cursor-pointer"
+                    >
+                      <Volume2 className="w-4 h-4 text-[#0F766E]" />
+                      <span>Test Voice</span>
+                    </button>
+                  )}
+                </div>
+
+                {alertsAreOn && (
+                  <button
+                    type="button"
+                    onClick={handleTestPush}
+                    disabled={sendingTestPush}
+                    className="liquid-press w-full h-10 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] text-xs font-semibold disabled:opacity-60 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{sendingTestPush ? 'Sending...' : 'Send Test Notification'}</span>
+                  </button>
+                )}
+
+                <p className="text-xs text-[#64748B] leading-relaxed pt-1">
+                  Install Pharmamate to your Home Screen for the most reliable background reminders.
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 2. Ask About a Medicine (only if connected to pharmacist) */}
+        {pharmacistPrescriptions.length > 0 && (
+          <section className="glass-surface rounded-3xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setMessagesOpen((prev) => !prev)}
+              aria-expanded={messagesOpen}
+              className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/40 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-2xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+                  <MessageSquare className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="font-display text-sm sm:text-base font-semibold text-[#0F172A]">
+                    Ask About a Medicine
+                  </p>
+                  <p className="text-xs text-[#64748B]">
+                    Message your pharmacist directly
+                  </p>
+                </div>
+              </div>
+              <ChevronDown
+                className={`w-4.5 h-4.5 text-[#64748B] shrink-0 transition-transform duration-300 ${
+                  messagesOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            <div className="liquid-collapse" data-open={messagesOpen ? 'true' : 'false'}>
+              <div>
+                <div className="divide-y divide-[#0F172A]/6 border-t border-[#0F172A]/6">
+                  {pharmacistPrescriptions.slice(0, 6).map((rx) => (
+                    <div
+                      key={rx.rxId}
+                      className="px-5 py-3.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[#0F172A] truncate">
+                          {rx.medicationName}{' '}
+                          <span className="font-normal text-[#64748B]">{rx.dosage}</span>
+                        </p>
+                        <p className="text-xs text-[#64748B] truncate">{rx.pharmacistName}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenMessages(rx)}
+                        className="liquid-press h-9 px-3.5 inline-flex items-center gap-1.5 rounded-full bg-[#F0FDFA] text-[#0F766E] text-xs font-semibold shrink-0 cursor-pointer"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>Chat</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* 3. Account & App */}
+        <section className="glass-surface rounded-3xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setAccountOpen((prev) => !prev)}
+            aria-expanded={accountOpen}
+            className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/40 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-2xl bg-[#0F172A]/6 text-[#334155] flex items-center justify-center shrink-0">
+                <UserRound className="w-4.5 h-4.5" />
+              </div>
+              <div className="min-w-0">
+                <p className="font-display text-sm sm:text-base font-semibold text-[#0F172A] truncate">
+                  {profile.displayName}
+                </p>
+                <p className="text-xs text-[#64748B] truncate">
+                  {profile.phoneNumber || 'Profile, install app & sign out'}
+                </p>
+              </div>
+            </div>
+            <ChevronDown
+              className={`w-4.5 h-4.5 text-[#64748B] shrink-0 transition-transform duration-300 ${
+                accountOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          <div className="liquid-collapse" data-open={accountOpen ? 'true' : 'false'}>
+            <div>
+              <div className="px-5 pb-5 pt-3 border-t border-[#0F172A]/6 space-y-2.5">
+                <PWAInstallButton variant="card" />
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={onOpenProfile}
+                    className="liquid-press flex-1 h-11 rounded-full bg-white/90 border border-[#CBD5E1] text-[#0F172A] text-sm font-semibold cursor-pointer"
+                  >
+                    Edit Profile
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onSignOut}
+                    className="liquid-press flex-1 h-11 inline-flex items-center justify-center gap-1.5 rounded-full bg-white/90 border border-red-200 text-[#B91C1C] text-sm font-semibold hover:bg-red-50 cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
   );
 }

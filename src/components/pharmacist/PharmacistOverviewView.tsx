@@ -1,4 +1,4 @@
-import { type FormEvent, useMemo, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -87,6 +87,22 @@ export function PharmacistOverviewView({
   const [missedOpen, setMissedOpen] = useState(flaggedRx.length > 0);
   const [refillsOpen, setRefillsOpen] = useState(pendingRefills.length > 0);
   const [moreOpen, setMoreOpen] = useState(false);
+  const autoOpenedMissedRef = useRef(flaggedRx.length > 0);
+  const autoOpenedRefillsRef = useRef(pendingRefills.length > 0);
+
+  useEffect(() => {
+    if (flaggedRx.length > 0 && !autoOpenedMissedRef.current) {
+      autoOpenedMissedRef.current = true;
+      setMissedOpen(true);
+    }
+  }, [flaggedRx.length]);
+
+  useEffect(() => {
+    if (pendingRefills.length > 0 && !autoOpenedRefillsRef.current) {
+      autoOpenedRefillsRef.current = true;
+      setRefillsOpen(true);
+    }
+  }, [pendingRefills.length]);
 
   const firstName = profile.displayName.trim().split(' ')[0] || 'Pharmacist';
 

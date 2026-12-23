@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ChevronDown,
   MessageSquare,
   PhoneCall,
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Square,
   Volume2,
 } from 'lucide-react';
@@ -63,6 +65,8 @@ export function MyPrescriptionsView({
 }: MyPrescriptionsViewProps) {
   const [filter, setFilter] = useState<'all' | 'active' | 'completed'>('all');
   const [queryText, setQueryText] = useState('');
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [refillOpenId, setRefillOpenId] = useState<string | null>(null);
   const [refillNote, setRefillNote] = useState('');
   const [submittingRefill, setSubmittingRefill] = useState(false);
@@ -70,6 +74,8 @@ export function MyPrescriptionsView({
   const [feedback, setFeedback] = useState<{ rxId: string; message: string; isError?: boolean } | null>(
     null,
   );
+  const refillPanelRef = useRef<HTMLDivElement | null>(null);
+  const refillInputRef = useRef<HTMLInputElement | null>(null);
 
   const pendingRefillByRx = useMemo(() => {
     const map = new Map<string, RefillRequest>();
@@ -95,6 +101,21 @@ export function MyPrescriptionsView({
     });
   }, [prescriptions, filter, queryText]);
 
+  const toggleRefillDrawer = (rxId: string) => {
+    setExpandedId(rxId);
+    if (refillOpenId === rxId) {
+      setRefillOpenId(null);
+      return;
+    }
+    setRefillNote('');
+    setFeedback(null);
+    setRefillOpenId(rxId);
+    window.setTimeout(() => {
+      refillPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      refillInputRef.current?.focus({ preventScroll: true });
+    }, 100);
+  };
+
   const handleRequestRefill = async (rx: Prescription) => {
     setSubmittingRefill(true);
     setFeedback(null);
@@ -103,10 +124,11 @@ export function MyPrescriptionsView({
       setRefillOpenId(null);
       setRefillNote('');
       setFeedback({ rxId: rx.rxId, message: 'Refill request sent to your pharmacist.' });
-    } catch {
+    } catch (err) {
+      const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
       setFeedback({
         rxId: rx.rxId,
-        message: 'Could not send refill request. Please try again.',
+        message: `Could not send refill request${detail}. Please try again.`,
         isError: true,
       });
     } finally {
@@ -126,208 +148,184 @@ export function MyPrescriptionsView({
     speakText(text);
   };
 
+  const hasActiveFilter = filter !== 'all' || queryText.trim().length > 0;
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="space-y-4">
+      <div className="flex items-end justify-between gap-3 pt-1">
         <div>
           <h1 className="font-display text-3xl font-bold tracking-tight text-[#0F172A]">
-            My Medicines
+            Medicines
           </h1>
-          <p className="text-base text-[#475569] mt-1">
-            Your prescriptions, daily times, and pharmacist help.
+          <p className="text-xs sm:text-sm text-[#64748B] mt-0.5 tabular-nums">
+            {prescriptions.length} {prescriptions.length === 1 ? 'medicine' : 'medicines'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onAddMedication}
-          className="h-12 px-5 inline-flex items-center justify-center gap-2 rounded-2xl bg-[#15803D] hover:bg-[#166534] text-white text-base font-semibold transition-colors self-start sm:self-auto cursor-pointer"
-        >
-          <Plus className="w-5 h-5" />
-          <span>Add Medicine</span>
-        </button>
-      </div>
 
-      {/* Large Simple Filter & Search */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1.5 bg-white border-2 border-[#E2E8F0] rounded-2xl w-full sm:w-auto">
-          {(
-            [
-              { id: 'all', label: 'All' },
-              { id: 'active', label: 'Active' },
-              { id: 'completed', label: 'Finished' },
-            ] as const
-          ).map((item) => (
+        <div className="flex items-center gap-2 shrink-0">
+          {prescriptions.length > 0 && (
             <button
-              key={item.id}
               type="button"
-              onClick={() => setFilter(item.id)}
-              className={`h-11 px-2 sm:px-4 text-sm font-semibold rounded-xl transition-colors whitespace-nowrap cursor-pointer ${
-                filter === item.id
-                  ? 'bg-[#DCFCE7] text-[#15803D]'
-                  : 'text-[#475569] hover:text-[#0F172A]'
+              onClick={() => setFilterOpen((prev) => !prev)}
+              aria-expanded={filterOpen}
+              className={`liquid-press h-10 px-3.5 inline-flex items-center gap-1.5 rounded-full text-xs sm:text-sm font-semibold cursor-pointer ${
+                filterOpen || hasActiveFilter
+                  ? 'bg-[#0F172A] text-white'
+                  : 'glass-pill text-[#0F172A]'
               }`}
             >
-              {item.label}
+              <SlidersHorizontal className="w-4 h-4" />
+              <span className="hidden sm:inline">Filter</span>
             </button>
-          ))}
+          )}
+          <button
+            type="button"
+            onClick={onAddMedication}
+            className="liquid-press h-10 px-4 inline-flex items-center gap-1.5 rounded-full bg-[#15803D] hover:bg-[#166534] text-white text-xs sm:text-sm font-semibold shadow-[0_8px_20px_-8px_rgba(21,128,61,0.55)] whitespace-nowrap cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add</span>
+          </button>
         </div>
+      </div>
 
-        <div className="relative w-full sm:w-72">
-          <Search className="w-5 h-5 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={queryText}
-            onChange={(e) => setQueryText(e.target.value)}
-            placeholder="Find a medicine..."
-            className="w-full h-12 rounded-2xl border-2 border-[#CBD5E1] bg-white pl-11 pr-4 text-base text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none"
-          />
+      {/* Expandable Search & Filter Drawer */}
+      <div className="liquid-collapse" data-open={filterOpen ? 'true' : 'false'}>
+        <div>
+          <div className="glass-surface rounded-3xl p-4 space-y-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#94A3B8] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={queryText}
+                onChange={(e) => setQueryText(e.target.value)}
+                placeholder="Find a medicine..."
+                className="w-full h-11 rounded-2xl border border-[#CBD5E1] bg-white/90 pl-11 pr-4 text-base sm:text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none"
+              />
+            </div>
+
+            <div className="inline-flex items-center gap-1 p-1 bg-white/80 border border-[#E2E8F0] rounded-full">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'active', label: 'Active' },
+                  { id: 'completed', label: 'Finished' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setFilter(item.id)}
+                  className={`liquid-press px-4 py-1.5 text-xs font-semibold rounded-full whitespace-nowrap cursor-pointer ${
+                    filter === item.id ? 'bg-[#0F172A] text-white' : 'text-[#475569]'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
 
       {filtered.length === 0 ? (
-        <div className="bg-white border-2 border-[#E2E8F0] rounded-3xl p-8 text-center space-y-4">
+        <div className="glass-surface rounded-3xl p-8 text-center space-y-4">
           <div>
-            <p className="text-lg font-bold text-[#0F172A]">No medicines found</p>
-            <p className="text-base text-[#475569] mt-1">
-              Add a medicine manually, or give your Care Code{' '}
-              <span className="font-mono font-bold">{profile.careCode}</span> to your pharmacist.
+            <p className="text-base font-bold text-[#0F172A]">No medicines found</p>
+            <p className="text-sm text-[#64748B] mt-1">
+              Add a medicine manually, or share your Care Code{' '}
+              <span className="font-mono font-bold text-[#0F172A]">{profile.careCode}</span> with
+              your pharmacist.
             </p>
           </div>
           <button
             type="button"
             onClick={onAddMedication}
-            className="h-12 px-6 inline-flex items-center justify-center gap-2 rounded-2xl bg-[#15803D] hover:bg-[#166534] text-white text-base font-semibold transition-colors cursor-pointer"
+            className="liquid-press h-12 px-6 inline-flex items-center justify-center gap-2 rounded-full bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold cursor-pointer"
           >
-            <Plus className="w-5 h-5" />
+            <Plus className="w-4 h-4" />
             <span>Add Medicine</span>
           </button>
         </div>
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-3">
           {filtered.map((rx) => {
             const refillsRemaining = Math.max(0, rx.refillsTotal - rx.refillsUsed);
             const hasPendingRefill = pendingRefillByRx.has(rx.rxId);
+            const isSelfAdded = rx.pharmacyName === 'Self-added medicine';
             const statusMeta = STATUS_LABELS[rx.status];
+            const isExpanded = expandedId === rx.rxId || refillOpenId === rx.rxId;
 
             return (
-              <article
-                key={rx.rxId}
-                className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4 sm:space-y-5"
-              >
-                <div className="flex items-start justify-between gap-4">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold">
+              <article key={rx.rxId} className="glass-surface rounded-3xl overflow-hidden">
+                <div className="p-4 sm:p-5 flex items-start justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedId(expandedId === rx.rxId ? null : rx.rxId)}
+                    aria-expanded={isExpanded}
+                    className="flex-1 min-w-0 text-left cursor-pointer"
+                  >
+                    <p className="text-xs font-semibold">
                       <span className={statusMeta.colorClass}>{statusMeta.label}</span>
-                      <span className="text-[#94A3B8]"> · </span>
-                      <span className="text-[#64748B]">
-                        {formatShortDate(rx.startDate)} – {formatShortDate(rx.endDate)}
+                      <span className="text-[#CBD5E1]"> · </span>
+                      <span className="text-[#64748B] font-normal">
+                        {rx.timesOfDay.map(formatTimeDisplay).join(', ')}
                       </span>
                     </p>
-                    <h2 className="font-display text-2xl font-bold text-[#0F172A] mt-1">
+                    <h2 className="font-display text-lg sm:text-xl font-bold text-[#0F172A] mt-0.5 break-words">
                       {rx.medicationName}{' '}
-                      <span className="font-normal text-[#475569] tabular-nums">{rx.dosage}</span>
+                      <span className="font-normal text-[#64748B] tabular-nums">{rx.dosage}</span>
                     </h2>
-                    <p className="text-base text-[#334155] mt-1">
-                      {PLAIN_FREQUENCY[rx.frequency]} ({rx.timesOfDay.map(formatTimeDisplay).join(', ')})
-                      {' · '}
-                      {FOOD_META[rx.withFood].label}
+                    <p className="text-xs text-[#64748B] mt-0.5">
+                      {isSelfAdded
+                        ? 'Added by you'
+                        : `${refillsRemaining} refill${refillsRemaining === 1 ? '' : 's'} left${
+                            hasPendingRefill ? ' · Pending' : ''
+                          }`}
                     </p>
-                    <p className="text-sm text-[#64748B] mt-1">
-                      {FORM_LABELS[rx.form]} · {refillsRemaining} refill
-                      {refillsRemaining === 1 ? '' : 's'} left
-                      {hasPendingRefill ? ' (refill requested)' : ''}
-                    </p>
-                  </div>
+                  </button>
 
-                  {canSpeak() && (
-                    <button
-                      type="button"
-                      onClick={() => handleReadAloud(rx)}
-                      aria-label={speakingRxId === rx.rxId ? 'Stop reading' : 'Read medicine aloud'}
-                      className="h-12 w-12 shrink-0 flex items-center justify-center rounded-2xl bg-[#F0FDFA] text-[#0F766E] hover:bg-[#CCFBF1] transition-colors cursor-pointer"
-                    >
-                      {speakingRxId === rx.rxId ? (
-                        <Square className="w-5 h-5" />
-                      ) : (
-                        <Volume2 className="w-5 h-5" />
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!isSelfAdded &&
+                      !hasPendingRefill &&
+                      (rx.status === 'active' || rx.status === 'completed') && (
+                        <button
+                          type="button"
+                          onClick={() => toggleRefillDrawer(rx.rxId)}
+                          className={`liquid-press h-9 px-3 inline-flex items-center gap-1 rounded-full text-xs font-semibold cursor-pointer ${
+                            refillOpenId === rx.rxId
+                              ? 'bg-[#0F766E] text-white'
+                              : 'bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E]'
+                          }`}
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>{refillsRemaining > 0 ? 'Refill' : 'Renew'}</span>
+                        </button>
                       )}
-                    </button>
-                  )}
-                </div>
-
-                {/* Clear Instructions & Safety Note always visible */}
-                <div className="space-y-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl p-4">
-                  <div>
-                    <p className="text-sm font-bold text-[#0F172A]">How to take it</p>
-                    <p className="text-base text-[#334155] mt-0.5 leading-relaxed">
-                      {rx.instructions || 'Take as your pharmacist explained.'}
-                    </p>
-                  </div>
-                  {rx.warnings && (
-                    <div className="pt-2 border-t border-[#E2E8F0]">
-                      <p className="text-sm font-bold text-[#B45309] flex items-center gap-1.5">
-                        <AlertTriangle className="w-4 h-4 shrink-0" />
-                        <span>Important note</span>
-                      </p>
-                      <p className="text-base text-[#334155] mt-0.5 leading-relaxed">
-                        {rx.warnings}
-                      </p>
-                    </div>
-                  )}
-                  <p className="text-sm text-[#64748B]">
-                    {rx.pharmacyName === 'Self-added medicine'
-                      ? 'Added by you'
-                      : `From ${rx.pharmacistName} · ${rx.pharmacyName}`}
-                  </p>
-                </div>
-
-                {/* Big Friendly Actions */}
-                {rx.pharmacyName === 'Self-added medicine' ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 text-sm text-[#64748B]">
-                    <span>Personal reminder schedule</span>
-                  </div>
-                ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => onCallPharmacist(rx)}
-                    className="h-13 inline-flex items-center justify-center gap-2 rounded-2xl bg-[#15803D] hover:bg-[#166534] text-white text-base font-semibold transition-colors cursor-pointer"
-                  >
-                    <PhoneCall className="w-5 h-5" />
-                    <span>Call Pharmacist</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onOpenMessages(rx)}
-                    className="h-13 inline-flex items-center justify-center gap-2 rounded-2xl bg-white border-2 border-[#CBD5E1] hover:bg-[#F8FAFC] text-[#0F172A] text-base font-semibold transition-colors cursor-pointer"
-                  >
-                    <MessageSquare className="w-5 h-5" />
-                    <span>Message</span>
-                  </button>
-
-                  {rx.status === 'active' && refillsRemaining > 0 && !hasPendingRefill ? (
+                    {hasPendingRefill && (
+                      <span className="h-9 px-3 inline-flex items-center rounded-full bg-[#FEF3C7] text-[#B45309] text-xs font-semibold">
+                        Pending
+                      </span>
+                    )}
                     <button
                       type="button"
-                      onClick={() =>
-                        setRefillOpenId(refillOpenId === rx.rxId ? null : rx.rxId)
-                      }
-                      className="h-13 inline-flex items-center justify-center gap-2 rounded-2xl bg-[#F0FDFA] border-2 border-[#99F6E4] hover:bg-[#CCFBF1] text-[#0F766E] text-base font-semibold transition-colors cursor-pointer"
+                      onClick={() => setExpandedId(expandedId === rx.rxId ? null : rx.rxId)}
+                      aria-label={isExpanded ? 'Hide details' : 'Show details'}
+                      className="h-9 w-9 inline-flex items-center justify-center rounded-full text-[#64748B] hover:bg-white/60 cursor-pointer"
                     >
-                      <RefreshCw className="w-5 h-5" />
-                      <span>Ask for Refill</span>
+                      <ChevronDown
+                        className={`w-4.5 h-4.5 transition-transform duration-300 ${
+                          isExpanded ? 'rotate-180' : ''
+                        }`}
+                      />
                     </button>
-                  ) : (
-                    <div className="h-13 inline-flex items-center justify-center rounded-2xl bg-[#F1F5F9] text-[#64748B] text-sm font-semibold px-3 text-center">
-                      {hasPendingRefill ? 'Refill Pending' : 'No Refills Left'}
-                    </div>
-                  )}
+                  </div>
                 </div>
-                )}
 
                 {feedback?.rxId === rx.rxId && (
                   <p
-                    className={`text-base font-semibold ${
+                    role={feedback.isError ? 'alert' : 'status'}
+                    className={`px-5 pb-3 text-sm font-semibold ${
                       feedback.isError ? 'text-[#B91C1C]' : 'text-[#15803D]'
                     }`}
                   >
@@ -335,42 +333,121 @@ export function MyPrescriptionsView({
                   </p>
                 )}
 
-                {refillOpenId === rx.rxId && (
-                  <div className="pt-4 border-t-2 border-[#E2E8F0] space-y-3">
-                    <label
-                      htmlFor={`refill-note-${rx.rxId}`}
-                      className="block text-base font-semibold text-[#0F172A]"
-                    >
-                      Note for {rx.pharmacistName} (optional)
-                    </label>
-                    <input
-                      id={`refill-note-${rx.rxId}`}
-                      type="text"
-                      maxLength={FIELD_LIMITS.refillNoteMax}
-                      value={refillNote}
-                      onChange={(e) => setRefillNote(e.target.value)}
-                      placeholder="Example: Almost finished, I will pick up Friday"
-                      className="w-full h-12 rounded-2xl border-2 border-[#CBD5E1] px-4 text-base text-[#0F172A] focus:border-[#0F766E] focus:outline-none"
-                    />
-                    <div className="flex flex-wrap gap-3">
-                      <button
-                        type="button"
-                        onClick={() => handleRequestRefill(rx)}
-                        disabled={submittingRefill}
-                        className="h-12 px-6 rounded-2xl bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white text-base font-semibold transition-colors cursor-pointer"
+                <div className="liquid-collapse" data-open={isExpanded ? 'true' : 'false'}>
+                  <div>
+                    <div className="px-4 sm:px-5 pb-5 pt-3 border-t border-[#0F172A]/6 space-y-3.5">
+                      <div className="text-xs sm:text-sm text-[#475569] space-y-1.5 bg-white/75 rounded-2xl p-3.5">
+                        <p className="font-semibold text-[#0F172A]">
+                          {PLAIN_FREQUENCY[rx.frequency]} · {FOOD_META[rx.withFood].label}
+                        </p>
+                        <p>{rx.instructions || 'Take as prescribed.'}</p>
+                        {rx.warnings && (
+                          <p className="text-[#B45309] flex items-start gap-1.5 pt-1.5 border-t border-[#0F172A]/6">
+                            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                            <span>{rx.warnings}</span>
+                          </p>
+                        )}
+                        <p className="text-xs text-[#64748B] pt-1">
+                          {FORM_LABELS[rx.form]} · {formatShortDate(rx.startDate)} –{' '}
+                          {formatShortDate(rx.endDate)}
+                          {!isSelfAdded && ` · ${rx.pharmacistName}`}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        {!isSelfAdded && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onCallPharmacist(rx)}
+                              className="liquid-press flex-1 sm:flex-none h-10 px-4 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#15803D] text-white text-xs font-semibold cursor-pointer"
+                            >
+                              <PhoneCall className="w-3.5 h-3.5" />
+                              <span>Call</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenMessages(rx)}
+                              className="liquid-press flex-1 sm:flex-none h-10 px-4 inline-flex items-center justify-center gap-1.5 rounded-full bg-white/90 border border-[#CBD5E1] text-[#0F172A] text-xs font-semibold cursor-pointer"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" />
+                              <span>Message</span>
+                            </button>
+                          </>
+                        )}
+                        {canSpeak() && (
+                          <button
+                            type="button"
+                            onClick={() => handleReadAloud(rx)}
+                            className="liquid-press flex-1 sm:flex-none h-10 px-4 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] text-xs font-semibold cursor-pointer"
+                          >
+                            {speakingRxId === rx.rxId ? (
+                              <Square className="w-3.5 h-3.5" />
+                            ) : (
+                              <Volume2 className="w-3.5 h-3.5" />
+                            )}
+                            <span>{speakingRxId === rx.rxId ? 'Stop' : 'Read Aloud'}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Expandable Refill Request Form */}
+                      <div
+                        className="liquid-collapse"
+                        data-open={refillOpenId === rx.rxId ? 'true' : 'false'}
                       >
-                        {submittingRefill ? 'Sending...' : 'Send Refill Request'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRefillOpenId(null)}
-                        className="h-12 px-5 rounded-2xl bg-white border-2 border-[#CBD5E1] text-[#334155] text-base font-semibold cursor-pointer"
-                      >
-                        Cancel
-                      </button>
+                        <div ref={refillOpenId === rx.rxId ? refillPanelRef : null}>
+                          <div className="pt-3 border-t border-[#0F172A]/6 space-y-2.5">
+                            {refillsRemaining === 0 && (
+                              <p className="text-xs text-[#B45309] bg-[#FFFBEB] border border-[#FDE68A] rounded-2xl px-3.5 py-2.5">
+                                No refills left. Your pharmacist will review this renewal request.
+                              </p>
+                            )}
+                            <label
+                              htmlFor={`refill-note-${rx.rxId}`}
+                              className="block text-xs font-semibold text-[#0F172A]"
+                            >
+                              Note for {rx.pharmacistName} (optional)
+                            </label>
+                            <input
+                              ref={refillOpenId === rx.rxId ? refillInputRef : null}
+                              id={`refill-note-${rx.rxId}`}
+                              type="text"
+                              maxLength={FIELD_LIMITS.refillNoteMax}
+                              value={refillNote}
+                              onChange={(e) => setRefillNote(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && !submittingRefill) {
+                                  e.preventDefault();
+                                  void handleRequestRefill(rx);
+                                }
+                              }}
+                              placeholder="Example: Almost finished, picking up Friday"
+                              className="w-full h-11 rounded-2xl border border-[#CBD5E1] bg-white/90 px-4 text-base sm:text-sm text-[#0F172A] focus:border-[#0F766E] focus:outline-none"
+                            />
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleRequestRefill(rx)}
+                                disabled={submittingRefill}
+                                className="liquid-press h-10 px-5 rounded-full bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+                              >
+                                {submittingRefill ? 'Sending...' : 'Send Refill Request'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRefillOpenId(null)}
+                                className="liquid-press h-10 px-4 rounded-full bg-white/90 border border-[#CBD5E1] text-[#334155] text-xs sm:text-sm font-semibold cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
                     </div>
                   </div>
-                )}
+                </div>
               </article>
             );
           })}

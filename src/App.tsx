@@ -997,7 +997,10 @@ function PharmamateWorkspace() {
           )}
 
           {pharmacistTab === 'refills' && (
-            <RefillRequestsView requests={refillRequests} />
+            <RefillRequestsView
+              requests={refillRequests}
+              onResolved={(message) => showToast(message)}
+            />
           )}
 
           {pharmacistTab === 'messages' && (
