@@ -12,7 +12,8 @@ import {
   Settings,
   X,
 } from 'lucide-react';
-import { supabase } from './lib/supabase';
+import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { auth, googleProvider } from './lib/firebase';
 import {
   type AddSelfMedicationInput,
   type AuthUserSummary,
@@ -118,11 +119,9 @@ function PharmamateWorkspace() {
   useEffect(() => {
     let active = true;
 
-    const hydrateSessionUser = async (
-      rawUser: { id: string; email?: string | null; user_metadata?: Record<string, unknown> } | null,
-    ) => {
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
       if (!active) return;
-      if (!rawUser) {
+      if (!fbUser) {
         setAuthUser(null);
         setProfile(null);
         setRoleError(null);
@@ -136,44 +135,43 @@ function PharmamateWorkspace() {
       }
 
       const summary: AuthUserSummary = {
-        uid: rawUser.id,
-        email: rawUser.email ?? null,
-        displayName:
-          typeof rawUser.user_metadata?.full_name === 'string'
-            ? rawUser.user_metadata.full_name
-            : typeof rawUser.user_metadata?.name === 'string'
-              ? rawUser.user_metadata.name
-              : null,
+        uid: fbUser.uid,
+        email: fbUser.email ?? null,
+        displayName: fbUser.displayName ?? null,
       };
       setAuthUser(summary);
 
-      try {
-        const userProfile = await fetchUserProfile(summary.uid);
-        if (active) setProfile(userProfile);
-        if (userProfile) {
-          void ensureCareCodeRegistered(userProfile);
+      void (async () => {
+        try {
+          const userProfile = await fetchUserProfile(summary.uid);
+          if (active) {
+            setProfile(userProfile);
+            setAuthError(null);
+          }
+          if (userProfile) {
+            void ensureCareCodeRegistered(userProfile);
+          }
+        } catch (err) {
+          console.error('Failed to hydrate profile:', err);
+          if (active) {
+            const msg = err instanceof Error ? err.message : '';
+            if (msg.includes('Missing or insufficient permissions')) {
+              setAuthError(
+                'Database rules are not published yet. Publish firestore.rules in Firebase Console, then refresh.',
+              );
+            } else {
+              setAuthError('Unable to load your profile right now. Please try signing in again.');
+            }
+          }
+        } finally {
+          if (active) setAuthReady(true);
         }
-      } catch (err) {
-        console.error('Failed to hydrate profile:', err);
-        if (active) {
-          setAuthError('Unable to load your profile right now. Please try signing in again.');
-        }
-      } finally {
-        if (active) setAuthReady(true);
-      }
-    };
-
-    void supabase.auth.getSession().then(({ data }) => {
-      void hydrateSessionUser(data.session?.user ?? null);
-    });
-
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      void hydrateSessionUser(session?.user ?? null);
+      })();
     });
 
     return () => {
       active = false;
-      listener.subscription.unsubscribe();
+      unsubscribe();
     };
   }, []);
 
@@ -377,76 +375,58 @@ function PharmamateWorkspace() {
     return () => window.clearTimeout(timer);
   }, [workspaceMode, profile?.uid, profile?.notificationsEnabled, notifPermission, pushActive, activeScheduleSignature, prescriptions]);
 
-  const handleSignIn = async (email: string, password: string) => {
+  const handleGoogleSignIn = async () => {
     setSigningIn(true);
     setAuthError(null);
     setAuthNotice(null);
     try {
-      const { error } = await supabase.auth.signInWithPassword({
-        email: email.trim().toLowerCase(),
-        password,
-      });
-      if (error) {
-        console.error('Sign-in error:', error.message);
-        const lower = error.message.toLowerCase();
-        if (lower.includes('invalid login')) {
-          setAuthError('Email or password is incorrect. Please try again.');
-        } else if (lower.includes('email not confirmed')) {
-          setAuthError('Please check your email inbox to confirm your account before signing in.');
-        } else {
-          setAuthError("We couldn't sign you in right now. Please try again.");
-        }
-      }
+      await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      console.error('Sign-in exception:', err);
-      setAuthError('Unable to connect right now. Please check your internet connection and try again.');
-    } finally {
-      setSigningIn(false);
-    }
-  };
-
-  const handleSignUp = async (fullName: string, email: string, password: string) => {
-    setSigningIn(true);
-    setAuthError(null);
-    setAuthNotice(null);
-    try {
-      const cleanName = fullName.trim();
-      const cleanEmail = email.trim().toLowerCase();
-      const { data, error } = await supabase.auth.signUp({
-        email: cleanEmail,
-        password,
-        options: {
-          emailRedirectTo: `${window.location.origin}${import.meta.env.BASE_URL}`,
-          data: {
-            full_name: cleanName || cleanEmail.split('@')[0] || 'Member',
-          },
-        },
-      });
-      if (error) {
-        console.error('Sign-up error:', error.message);
-        const lower = error.message.toLowerCase();
-        if (lower.includes('already registered') || lower.includes('already exists')) {
-          setAuthError('An account with this email already exists. Try signing in instead.');
-        } else if (lower.includes('password')) {
-          setAuthError('Please use a stronger password (at least 6 characters).');
-        } else {
-          setAuthError("We couldn't create your account right now. Please try again.");
-        }
-        return;
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      console.error('Google sign-in error:', code, err);
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthNotice('Sign-in cancelled. Tap Continue with Google whenever you are ready.');
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError('Please allow pop-ups in your browser to sign in with Google.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `This domain (${window.location.hostname}) is not authorized yet. Add it under Firebase Console → Authentication → Settings → Authorized domains.`,
+        );
+      } else if (code === 'auth/configuration-not-found') {
+        setAuthError(
+          'Authentication is not set up yet in Firebase. Open Firebase Console → Security → Authentication → Get started, then enable Google.',
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          'Google Sign-In is turned off. Open Firebase Console → Security → Authentication → Sign-in method → Google → Enable → Save.',
+        );
+      } else if (code === 'auth/invalid-api-key') {
+        setAuthError('The Firebase API key appears invalid. Please double-check your web app config.');
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('Unable to reach Google right now. Please check your internet connection.');
+      } else if (code === 'auth/web-storage-unsupported') {
+        setAuthError('Your browser blocked sign-in storage. Enable cookies/site data and try again.');
+      } else if (code === 'auth/internal-error') {
+        const msg = err instanceof Error ? err.message : '';
+        setAuthError(
+          `Google Sign-In hit a setup error (${code}). Check that Google is enabled with a support email in Firebase Authentication.${msg ? ` Details: ${msg}` : ''}`,
+        );
+      } else {
+        const msg = err instanceof Error ? err.message : '';
+        setAuthError(
+          `Google Sign-In failed${code ? ` (${code})` : ''}.${msg ? ` ${msg}` : ' Please try again.'}`,
+        );
       }
-      if (!data.session) {
-        setAuthNotice('Account created! Please check your email inbox to confirm, then sign in.');
-      }
-    } catch (err) {
-      console.error('Sign-up exception:', err);
-      setAuthError('Unable to connect right now. Please check your internet connection and try again.');
     } finally {
       setSigningIn(false);
     }
   };
 
   const handleSignOut = async () => {
-    await supabase.auth.signOut();
+    await signOut(auth);
     setRoleError(null);
     setMessageRx(null);
     setCallTarget(null);
@@ -586,15 +566,10 @@ function PharmamateWorkspace() {
   if (!authUser) {
     return (
       <LandingPage
-        onSignIn={handleSignIn}
-        onSignUp={handleSignUp}
+        onGoogleSignIn={handleGoogleSignIn}
         signingIn={signingIn}
         authError={authError}
         authNotice={authNotice}
-        onClearMessages={() => {
-          setAuthError(null);
-          setAuthNotice(null);
-        }}
       />
     );
   }
@@ -612,7 +587,7 @@ function PharmamateWorkspace() {
         onSelect={handleAssignPermanentRole}
         onSignOut={handleSignOut}
         saving={savingRole}
-        error={roleError}
+        error={roleError || authError}
       />
     );
   }

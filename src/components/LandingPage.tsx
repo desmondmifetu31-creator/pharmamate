@@ -1,50 +1,47 @@
-import { type FormEvent, useState } from 'react';
-import { ArrowRight, Eye, EyeOff, HeartHandshake } from 'lucide-react';
+import { HeartHandshake, ShieldCheck } from 'lucide-react';
 import { KenteCardFrame } from './KenteRibbon';
 import { ResilientImage } from './ResilientImage';
 import { PWAInstallButton } from './PWAInstallButton';
 import pharmacyCounterImage from '../assets/images/pharmacy_kente_patient_1797854106151.jpg';
 
 interface LandingPageProps {
-  onSignIn: (email: string, password: string) => Promise<void>;
-  onSignUp: (fullName: string, email: string, password: string) => Promise<void>;
+  onGoogleSignIn: () => Promise<void>;
   signingIn: boolean;
   authError: string | null;
   authNotice: string | null;
-  onClearMessages: () => void;
 }
 
 const PHARMACY_COUNTER_IMAGE = pharmacyCounterImage;
 
+function GoogleIcon() {
+  return (
+    <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+      />
+      <path
+        fill="#34A853"
+        d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+      />
+    </svg>
+  );
+}
+
 export function LandingPage({
-  onSignIn,
-  onSignUp,
+  onGoogleSignIn,
   signingIn,
   authError,
   authNotice,
-  onClearMessages,
 }: LandingPageProps) {
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
-  const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-
-  const handleModeSwitch = (next: 'signin' | 'signup') => {
-    setMode(next);
-    onClearMessages();
-  };
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (signingIn) return;
-    if (mode === 'signup') {
-      await onSignUp(fullName, email, password);
-    } else {
-      await onSignIn(email, password);
-    }
-  };
-
   return (
     <div className="relative min-h-dvh w-full overflow-x-hidden bg-[#0B3B38] flex flex-col lg:flex-row">
       {/* Desktop full-bleed ambient backdrop behind right glass panel */}
@@ -64,8 +61,8 @@ export function LandingPage({
         />
       </div>
 
-      {/* Mobile Unobstructed Hero Photo (shows both pharmacist and woman in Kente cloth) */}
-      <div className="relative w-full aspect-[16/10] max-h-[300px] shrink-0 overflow-hidden lg:hidden">
+      {/* Mobile Unobstructed Hero Photo */}
+      <div className="relative w-full aspect-[16/10] max-h-[320px] shrink-0 overflow-hidden lg:hidden">
         <ResilientImage
           src={PHARMACY_COUNTER_IMAGE}
           alt="Pharmacist handing a prescription bag across a bright modern pharmacy counter to a smiling African patient dressed in woven Kente cloth"
@@ -86,7 +83,7 @@ export function LandingPage({
         </div>
       </div>
 
-      {/* Unobstructed Pharmacy Counter Showcase Side (Desktop) */}
+      {/* Desktop Pharmacy Counter Showcase Side */}
       <div className="relative z-10 flex-1 hidden lg:flex flex-col justify-between p-10 xl:p-14 overflow-hidden">
         <div className="absolute inset-0">
           <ResilientImage
@@ -124,145 +121,46 @@ export function LandingPage({
         </div>
       </div>
 
-      {/* Right Glassmorphic Sign-In Panel (Compact Below Hero on Mobile) */}
-      <div className="relative z-10 flex-1 lg:flex-none w-full lg:w-[460px] xl:w-[500px] lg:min-h-dvh flex flex-col items-center justify-start lg:justify-center px-4 pb-6 -mt-4 sm:-mt-6 lg:mt-0 sm:p-10 lg:p-12 lg:bg-[#E8F4F2]/40 lg:backdrop-blur-md lg:border-l lg:border-white/35">
-        <main className="w-full max-w-[360px] sm:max-w-[402px]">
+      {/* Right Glassmorphic One-Tap Google Sign-In Panel */}
+      <div className="relative z-10 flex-1 lg:flex-none w-full lg:w-[460px] xl:w-[500px] lg:min-h-dvh flex flex-col items-center justify-start lg:justify-center px-4 pb-8 -mt-5 sm:-mt-6 lg:mt-0 sm:p-10 lg:p-12 lg:bg-[#E8F4F2]/40 lg:backdrop-blur-md lg:border-l lg:border-white/35">
+        <main className="w-full max-w-[368px] sm:max-w-[404px]">
           <KenteCardFrame>
-            <div className="bg-white/95 lg:bg-white/90 backdrop-blur-2xl p-4 sm:p-8 lg:p-9">
-              {/* Brand Emblem — compact horizontal row on mobile, stacked on sm+ */}
-              <div className="flex flex-row sm:flex-col items-center justify-center sm:text-center gap-2.5 sm:gap-0">
+            <div className="bg-white/95 lg:bg-white/92 backdrop-blur-2xl p-6 sm:p-8 lg:p-10">
+              {/* Brand Emblem */}
+              <div className="flex flex-col items-center text-center">
                 <img
                   src={`${import.meta.env.BASE_URL}icon.svg`}
                   alt="Pharmamate logo"
-                  className="w-9 h-9 sm:w-16 sm:h-16 rounded-xl sm:rounded-2xl shadow-[0_8px_20px_-6px_rgba(15,118,110,0.45)] sm:mb-4 shrink-0"
+                  className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl shadow-[0_10px_24px_-8px_rgba(15,118,110,0.45)] mb-4"
                 />
-
-                <div className="text-left sm:text-center">
-                  <h1 className="font-display text-lg sm:text-[28px] font-bold leading-tight tracking-tight text-[#0F172A]">
-                    Pharmamate
-                  </h1>
-                  <p className="mt-0.5 sm:mt-1.5 text-[11px] sm:text-sm text-[#475569] leading-snug sm:leading-relaxed max-w-[30ch]">
-                    {mode === 'signin'
-                      ? 'Your prescriptions, reminders & pharmacist care.'
-                      : 'Create your account to connect with your pharmacy.'}
-                  </p>
-                </div>
+                <h1 className="font-display text-2xl sm:text-[30px] font-bold leading-tight tracking-tight text-[#0F172A]">
+                  Pharmamate
+                </h1>
+                <p className="mt-2 text-sm text-[#475569] leading-relaxed max-w-[28ch]">
+                  Your prescriptions, daily reminders, and pharmacist care in one simple place.
+                </p>
               </div>
 
-              {/* Mode Switch */}
-              <div className="mt-3 sm:mt-5 grid grid-cols-2 p-0.5 sm:p-1 rounded-xl bg-[#F1F5F9] border border-[#E2E8F0]">
+              {/* One-Tap Google Sign-In */}
+              <div className="mt-7 space-y-3">
                 <button
                   type="button"
-                  onClick={() => handleModeSwitch('signin')}
-                  className={`h-8 sm:h-9 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
-                    mode === 'signin'
-                      ? 'bg-white text-[#0F766E] shadow-xs'
-                      : 'text-[#64748B] hover:text-[#0F172A]'
-                  }`}
-                >
-                  Sign in
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleModeSwitch('signup')}
-                  className={`h-8 sm:h-9 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
-                    mode === 'signup'
-                      ? 'bg-white text-[#0F766E] shadow-xs'
-                      : 'text-[#64748B] hover:text-[#0F172A]'
-                  }`}
-                >
-                  Create account
-                </button>
-              </div>
-
-              {/* Email & Password Form */}
-              <form onSubmit={handleSubmit} className="mt-3 sm:mt-4 space-y-2.5 sm:space-y-3.5">
-                {mode === 'signup' && (
-                  <div className="space-y-1">
-                    <label htmlFor="pm-full-name" className="block text-[11px] sm:text-xs font-semibold text-[#334155]">
-                      Full name
-                    </label>
-                    <input
-                      id="pm-full-name"
-                      type="text"
-                      autoComplete="name"
-                      required
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="e.g., Ama Mensah"
-                      className="w-full h-11 px-3 sm:px-3.5 rounded-xl bg-white border border-[#CBD5E1] text-base sm:text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/15"
-                    />
-                  </div>
-                )}
-
-                <div className="space-y-1">
-                  <label htmlFor="pm-email" className="block text-[11px] sm:text-xs font-semibold text-[#334155]">
-                    Email address
-                  </label>
-                  <input
-                    id="pm-email"
-                    type="email"
-                    autoComplete="email"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full h-11 px-3 sm:px-3.5 rounded-xl bg-white border border-[#CBD5E1] text-base sm:text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/15"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label htmlFor="pm-password" className="block text-[11px] sm:text-xs font-semibold text-[#334155]">
-                    Password
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="pm-password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                      required
-                      minLength={mode === 'signup' ? 6 : undefined}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter your password'}
-                      className="w-full h-11 pl-3 sm:pl-3.5 pr-11 rounded-xl bg-white border border-[#CBD5E1] text-base sm:text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/15"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#64748B] hover:text-[#0F172A] cursor-pointer"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
+                  onClick={() => void onGoogleSignIn()}
                   disabled={signingIn}
-                  className="group w-full h-10 sm:h-12 px-5 inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-sm font-semibold text-white shadow-[0_8px_20px_-8px_rgba(15,118,110,0.55)] transition-all duration-200 disabled:opacity-60 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E]"
+                  className="w-full h-13 px-5 inline-flex items-center justify-center gap-3 rounded-2xl bg-white hover:bg-[#F8FAFC] border border-[#CBD5E1] text-[15px] font-semibold text-[#0F172A] shadow-[0_8px_24px_-12px_rgba(15,23,42,0.28)] transition-all duration-200 disabled:opacity-60 cursor-pointer liquid-press focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E]"
                 >
-                  <span>
-                    {signingIn
-                      ? mode === 'signup'
-                        ? 'Creating account...'
-                        : 'Signing in...'
-                      : mode === 'signup'
-                        ? 'Create Account'
-                        : 'Sign In'}
-                  </span>
-                  {!signingIn && (
-                    <ArrowRight className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5" />
-                  )}
+                  <GoogleIcon />
+                  <span>{signingIn ? 'Opening Google...' : 'Continue with Google'}</span>
                 </button>
+
+                <p className="flex items-center justify-center gap-1.5 text-xs text-[#64748B]">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                  <span>No passwords to remember · One tap to sign in</span>
+                </p>
 
                 {authNotice && (
                   <p
-                    className="text-xs text-[#0F766E] bg-[#F0FDFA] border border-[#99F6E4] rounded-lg px-3 py-2 text-center"
+                    className="text-xs text-[#0F766E] bg-[#F0FDFA] border border-[#99F6E4] rounded-xl px-3.5 py-2.5 text-center leading-relaxed"
                     role="status"
                   >
                     {authNotice}
@@ -271,29 +169,27 @@ export function LandingPage({
 
                 {authError && (
                   <p
-                    className="text-xs text-[#B91C1C] bg-red-50/90 border border-red-200/80 rounded-lg px-3 py-2 text-center"
+                    className="text-xs text-[#B91C1C] bg-red-50/90 border border-red-200/80 rounded-xl px-3.5 py-2.5 text-center leading-relaxed"
                     role="alert"
                   >
                     {authError}
                   </p>
                 )}
-              </form>
+              </div>
 
-              {/* Quiet Unboxed Clinical Summary */}
-              <div className="mt-3 sm:mt-5 pt-2.5 sm:pt-4 border-t border-[#0F766E]/12 text-center space-y-0.5 sm:space-y-1">
-                <p className="text-[11px] sm:text-xs font-medium text-[#0F766E]">
-                  Patients &amp; Pharmacists
-                </p>
-                <p className="text-[11px] sm:text-xs text-[#64748B]">
+              {/* Quiet Unboxed Summary */}
+              <div className="mt-7 pt-5 border-t border-[#0F766E]/12 text-center space-y-1">
+                <p className="text-xs font-medium text-[#0F766E]">Patients &amp; Pharmacists</p>
+                <p className="text-xs text-[#64748B]">
                   Missed-dose alerts · Live schedules · Private Care Code
                 </p>
               </div>
             </div>
           </KenteCardFrame>
 
-          <div className="mt-3 sm:mt-4 flex flex-col items-center gap-2 sm:gap-3">
+          <div className="mt-4 flex flex-col items-center gap-2.5">
             <PWAInstallButton variant="subtle" />
-            <p className="text-center text-[11px] sm:text-xs text-white/90 drop-shadow-xs">
+            <p className="text-center text-xs text-white/90 drop-shadow-xs">
               Account required to protect your prescription records · Made in Ghana
             </p>
           </div>

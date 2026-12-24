@@ -1,4 +1,18 @@
 import {
+  collection,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+  type DocumentData,
+} from 'firebase/firestore';
+import {
   FIELD_LIMITS,
   PATTERNS,
   type CareCodeRecord,
@@ -16,7 +30,7 @@ import {
   type UserProfile,
   type WorkspaceMode,
 } from '../types/medication';
-import { supabase, toAppTimestamp } from './supabase';
+import { db, handleFirestoreError, OperationType, toAppTimestamp } from './firebase';
 import {
   calculateEndDate,
   calculateTotalDoses,
@@ -34,144 +48,132 @@ export interface AuthUserSummary {
   displayName: string | null;
 }
 
-type DbRow = Record<string, unknown>;
-
-const localBus = new EventTarget();
-function notifyLocalChange(topic: string): void {
-  localBus.dispatchEvent(new Event(topic));
-}
-
 function clampStr(value: string, max: number): string {
   return value.trim().slice(0, max);
 }
 
-function mapProfile(row: DbRow): UserProfile {
+function mapProfile(data: DocumentData): UserProfile {
   return {
-    uid: String(row.uid),
-    displayName: String(row.display_name || 'Pharmamate Member'),
-    email: String(row.email || ''),
-    pharmacyName: String(row.pharmacy_name || ''),
-    licenseNumber: String(row.license_number || ''),
-    phoneNumber: String(row.phone_number || ''),
-    careCode: String(row.care_code || ''),
-    preferredWorkspace: (row.preferred_workspace === 'pharmacist' ? 'pharmacist' : 'patient') as WorkspaceMode,
-    roleLocked: Boolean(row.role_locked),
-    notificationsEnabled: Boolean(row.notifications_enabled),
-    createdAt: toAppTimestamp(row.created_at as string | null),
-    updatedAt: toAppTimestamp(row.updated_at as string | null),
+    uid: String(data.uid),
+    displayName: String(data.displayName || 'Pharmamate Member'),
+    email: String(data.email || ''),
+    pharmacyName: String(data.pharmacyName || ''),
+    licenseNumber: String(data.licenseNumber || ''),
+    phoneNumber: String(data.phoneNumber || ''),
+    careCode: String(data.careCode || ''),
+    preferredWorkspace: (data.preferredWorkspace === 'pharmacist'
+      ? 'pharmacist'
+      : 'patient') as WorkspaceMode,
+    roleLocked: Boolean(data.roleLocked),
+    notificationsEnabled: Boolean(data.notificationsEnabled),
+    createdAt: toAppTimestamp(data.createdAt),
+    updatedAt: toAppTimestamp(data.updatedAt),
   };
 }
 
-function mapCareCode(row: DbRow): CareCodeRecord {
+function mapCareCode(data: DocumentData): CareCodeRecord {
   return {
-    code: String(row.code),
-    patientId: String(row.patient_id),
-    displayLabel: String(row.display_label || ''),
-    createdAt: toAppTimestamp(row.created_at as string | null),
-    updatedAt: toAppTimestamp(row.updated_at as string | null),
+    code: String(data.code),
+    patientId: String(data.patientId),
+    displayLabel: String(data.displayLabel || ''),
+    createdAt: toAppTimestamp(data.createdAt),
+    updatedAt: toAppTimestamp(data.updatedAt),
   };
 }
 
-function mapPrescription(row: DbRow): Prescription {
+function mapPrescription(data: DocumentData): Prescription {
   return {
-    rxId: String(row.rx_id),
-    rxNumber: String(row.rx_number),
-    pharmacistId: String(row.pharmacist_id),
-    pharmacistName: String(row.pharmacist_name || 'Pharmacist'),
-    pharmacyName: String(row.pharmacy_name || 'Pharmamate Clinical Pharmacy'),
-    pharmacistPhone: String(row.pharmacist_phone || ''),
-    patientId: String(row.patient_id),
-    patientName: String(row.patient_name || 'Patient'),
-    patientCareCode: String(row.patient_care_code || ''),
-    patientPhone: String(row.patient_phone || ''),
-    medicationName: String(row.medication_name),
-    genericName: String(row.generic_name || ''),
-    dosage: String(row.dosage),
-    form: (row.form || 'tablet') as MedicationForm,
-    frequency: (row.frequency || 'once_daily') as DosageFrequency,
-    timesOfDay: Array.isArray(row.times_of_day) ? row.times_of_day.map(String) : ['08:00'],
-    durationDays: Number(row.duration_days) || 7,
-    startDate: String(row.start_date),
-    endDate: String(row.end_date),
-    withFood: (row.with_food || 'anytime') as FoodInstruction,
-    instructions: String(row.instructions || ''),
-    warnings: String(row.warnings || ''),
-    refillsTotal: Number(row.refills_total) || 0,
-    refillsUsed: Number(row.refills_used) || 0,
-    status: (row.status || 'active') as PrescriptionStatus,
-    totalDoses: Number(row.total_doses) || 0,
-    dosesTaken: Number(row.doses_taken) || 0,
-    dosesMissed: Number(row.doses_missed) || 0,
-    createdAt: toAppTimestamp(row.created_at as string | null),
-    updatedAt: toAppTimestamp(row.updated_at as string | null),
+    rxId: String(data.rxId),
+    rxNumber: String(data.rxNumber),
+    pharmacistId: String(data.pharmacistId),
+    pharmacistName: String(data.pharmacistName || 'Pharmacist'),
+    pharmacyName: String(data.pharmacyName || 'Pharmamate Clinical Pharmacy'),
+    pharmacistPhone: String(data.pharmacistPhone || ''),
+    patientId: String(data.patientId),
+    patientName: String(data.patientName || 'Patient'),
+    patientCareCode: String(data.patientCareCode || ''),
+    patientPhone: String(data.patientPhone || ''),
+    medicationName: String(data.medicationName),
+    genericName: String(data.genericName || ''),
+    dosage: String(data.dosage),
+    form: (data.form || 'tablet') as MedicationForm,
+    frequency: (data.frequency || 'once_daily') as DosageFrequency,
+    timesOfDay: Array.isArray(data.timesOfDay) ? data.timesOfDay.map(String) : ['08:00'],
+    durationDays: Number(data.durationDays) || 7,
+    startDate: String(data.startDate),
+    endDate: String(data.endDate),
+    withFood: (data.withFood || 'anytime') as FoodInstruction,
+    instructions: String(data.instructions || ''),
+    warnings: String(data.warnings || ''),
+    refillsTotal: Number(data.refillsTotal) || 0,
+    refillsUsed: Number(data.refillsUsed) || 0,
+    status: (data.status || 'active') as PrescriptionStatus,
+    totalDoses: Number(data.totalDoses) || 0,
+    dosesTaken: Number(data.dosesTaken) || 0,
+    dosesMissed: Number(data.dosesMissed) || 0,
+    createdAt: toAppTimestamp(data.createdAt),
+    updatedAt: toAppTimestamp(data.updatedAt),
   };
 }
 
-function mapDoseLog(row: DbRow): DoseLog {
+function mapDoseLog(data: DocumentData): DoseLog {
   return {
-    doseId: String(row.dose_id),
-    rxId: String(row.rx_id),
-    patientId: String(row.patient_id),
-    pharmacistId: String(row.pharmacist_id),
-    medicationName: String(row.medication_name),
-    dosage: String(row.dosage),
-    scheduledDate: String(row.scheduled_date),
-    scheduledTime: String(row.scheduled_time),
-    status: (row.status || 'taken') as DoseStatus,
-    note: String(row.note || ''),
-    recordedAt: toAppTimestamp(row.recorded_at as string | null),
-    updatedAt: toAppTimestamp(row.updated_at as string | null),
+    doseId: String(data.doseId),
+    rxId: String(data.rxId),
+    patientId: String(data.patientId),
+    pharmacistId: String(data.pharmacistId),
+    medicationName: String(data.medicationName),
+    dosage: String(data.dosage),
+    scheduledDate: String(data.scheduledDate),
+    scheduledTime: String(data.scheduledTime),
+    status: (data.status || 'taken') as DoseStatus,
+    note: String(data.note || ''),
+    recordedAt: toAppTimestamp(data.recordedAt),
+    updatedAt: toAppTimestamp(data.updatedAt),
   };
 }
 
-function mapMessage(row: DbRow): RxMessage {
+function mapMessage(data: DocumentData): RxMessage {
   return {
-    messageId: String(row.message_id),
-    rxId: String(row.rx_id),
-    senderId: String(row.sender_id),
-    senderName: String(row.sender_name || 'Member'),
-    senderRole: (row.sender_role === 'pharmacist' ? 'pharmacist' : 'patient') as WorkspaceMode,
-    patientId: String(row.patient_id),
-    pharmacistId: String(row.pharmacist_id),
-    body: String(row.body || ''),
-    isRead: Boolean(row.is_read),
-    createdAt: toAppTimestamp(row.created_at as string | null),
-    updatedAt: toAppTimestamp(row.updated_at as string | null),
+    messageId: String(data.messageId),
+    rxId: String(data.rxId),
+    senderId: String(data.senderId),
+    senderName: String(data.senderName || 'Member'),
+    senderRole: (data.senderRole === 'pharmacist' ? 'pharmacist' : 'patient') as WorkspaceMode,
+    patientId: String(data.patientId),
+    pharmacistId: String(data.pharmacistId),
+    body: String(data.body || ''),
+    isRead: Boolean(data.isRead),
+    createdAt: toAppTimestamp(data.createdAt),
+    updatedAt: toAppTimestamp(data.updatedAt),
   };
 }
 
-function mapRefillRequest(row: DbRow): RefillRequest {
+function mapRefillRequest(data: DocumentData): RefillRequest {
   return {
-    reqId: String(row.req_id),
-    rxId: String(row.rx_id),
-    rxNumber: String(row.rx_number),
-    medicationName: String(row.medication_name),
-    patientId: String(row.patient_id),
-    patientName: String(row.patient_name || 'Patient'),
-    pharmacistId: String(row.pharmacist_id),
-    status: (row.status || 'pending') as RefillStatus,
-    patientNote: String(row.patient_note || ''),
-    pharmacistNote: String(row.pharmacist_note || ''),
-    createdAt: toAppTimestamp(row.created_at as string | null),
-    updatedAt: toAppTimestamp(row.updated_at as string | null),
+    reqId: String(data.reqId),
+    rxId: String(data.rxId),
+    rxNumber: String(data.rxNumber),
+    medicationName: String(data.medicationName),
+    patientId: String(data.patientId),
+    patientName: String(data.patientName || 'Patient'),
+    pharmacistId: String(data.pharmacistId),
+    status: (data.status || 'pending') as RefillStatus,
+    patientNote: String(data.patientNote || ''),
+    pharmacistNote: String(data.pharmacistNote || ''),
+    createdAt: toAppTimestamp(data.createdAt),
+    updatedAt: toAppTimestamp(data.updatedAt),
   };
-}
-
-function scopeColumn(scopeField: 'patientId' | 'pharmacistId'): 'patient_id' | 'pharmacist_id' {
-  return scopeField === 'patientId' ? 'patient_id' : 'pharmacist_id';
 }
 
 export async function fetchUserProfile(uid: string): Promise<UserProfile | null> {
-  const { data, error } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('uid', uid)
-    .maybeSingle();
-  if (error) {
-    console.error('Supabase fetchUserProfile error:', error);
-    throw error;
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    return snap.exists() ? mapProfile(snap.data()) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
   }
-  return data ? mapProfile(data as DbRow) : null;
 }
 
 export async function ensureUserProfile(
@@ -183,90 +185,101 @@ export async function ensureUserProfile(
     return existing;
   }
 
-  const displayName = clampStr(
-    user.displayName || user.email?.split('@')[0] || 'Pharmamate Member',
-    FIELD_LIMITS.displayNameMax,
-  );
+  const displayName =
+    clampStr(
+      user.displayName || user.email?.split('@')[0] || 'Pharmamate Member',
+      FIELD_LIMITS.displayNameMax,
+    ) || 'Pharmamate Member';
   const email = clampStr(user.email || '', FIELD_LIMITS.emailMax);
 
   let careCode = generateCareCode();
   for (let attempt = 0; attempt < 4; attempt++) {
-    const { data: existingCode } = await supabase
-      .from('care_codes')
-      .select('code')
-      .eq('code', careCode)
-      .maybeSingle();
-    if (!existingCode) break;
-    careCode = generateCareCode();
+    try {
+      const codeSnap = await getDoc(doc(db, 'careCodes', careCode));
+      if (!codeSnap.exists()) break;
+      careCode = generateCareCode();
+    } catch {
+      // If lookup fails transiently, continue with a fresh code check fallback
+      break;
+    }
   }
 
-  const nowIso = new Date().toISOString();
-  const { data: createdProfile, error: profileErr } = await supabase
-    .from('profiles')
-    .insert({
-      uid: user.uid,
-      display_name: displayName,
-      email,
-      pharmacy_name: '',
-      license_number: '',
-      phone_number: '',
-      care_code: careCode,
-      preferred_workspace: role,
-      role_locked: true,
-      notifications_enabled: false,
-      created_at: nowIso,
-      updated_at: nowIso,
-    })
-    .select('*')
-    .single();
+  const batch = writeBatch(db);
+  const userRef = doc(db, 'users', user.uid);
+  const codeRef = doc(db, 'careCodes', careCode);
 
-  if (profileErr) {
-    console.error('Supabase ensureUserProfile error:', profileErr);
-    throw profileErr;
-  }
-
-  const { error: codeErr } = await supabase.from('care_codes').upsert({
-    code: careCode,
-    patient_id: user.uid,
-    display_label: makeDisplayLabel(displayName),
-    created_at: nowIso,
-    updated_at: nowIso,
+  batch.set(userRef, {
+    uid: user.uid,
+    displayName,
+    email,
+    pharmacyName: '',
+    licenseNumber: '',
+    phoneNumber: '',
+    careCode,
+    preferredWorkspace: role,
+    roleLocked: true,
+    notificationsEnabled: false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   });
 
-  if (codeErr) {
-    console.error('Supabase care_codes upsert error:', codeErr);
+  batch.set(codeRef, {
+    code: careCode,
+    patientId: user.uid,
+    displayLabel: makeDisplayLabel(displayName),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}`);
   }
 
-  return mapProfile(createdProfile as DbRow);
+  const created = await fetchUserProfile(user.uid);
+  if (created) {
+    return created;
+  }
+
+  const now = toAppTimestamp();
+  return {
+    uid: user.uid,
+    displayName,
+    email,
+    pharmacyName: '',
+    licenseNumber: '',
+    phoneNumber: '',
+    careCode,
+    preferredWorkspace: role,
+    roleLocked: true,
+    notificationsEnabled: false,
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
 /**
- * Ensures an existing user's Care Code row is present in public.care_codes
+ * Ensures an existing user's Care Code doc is present in /careCodes
  * so pharmacists can always look up and connect with the patient.
  */
 export async function ensureCareCodeRegistered(profile: UserProfile): Promise<void> {
   const code = normalizeCareCode(profile.careCode);
   if (!code || !PATTERNS.careCode.test(code)) return;
 
-  const { data, error: checkErr } = await supabase
-    .from('care_codes')
-    .select('code')
-    .eq('code', code)
-    .maybeSingle();
-
-  if (checkErr || data) return;
-
-  const nowIso = new Date().toISOString();
-  const { error: upsertErr } = await supabase.from('care_codes').upsert({
-    code,
-    patient_id: profile.uid,
-    display_label: makeDisplayLabel(profile.displayName || 'Patient'),
-    created_at: nowIso,
-    updated_at: nowIso,
-  });
-
-  if (upsertErr) {
-    console.error('Supabase ensureCareCodeRegistered error:', upsertErr);
+  const codeRef = doc(db, 'careCodes', code);
+  try {
+    const snap = await getDoc(codeRef);
+    if (snap.exists()) return;
+    await setDoc(codeRef, {
+      code,
+      patientId: profile.uid,
+      displayLabel: makeDisplayLabel(profile.displayName || 'Patient'),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    console.warn('Could not verify care code registration:', error);
   }
 }
 
@@ -283,47 +296,45 @@ export async function updateUserProfile(
     notificationsEnabled?: boolean;
   },
 ): Promise<void> {
-  const nowIso = new Date().toISOString();
-  const payload: DbRow = { updated_at: nowIso };
+  const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
   if (updates.displayName !== undefined) {
-    payload.display_name = clampStr(updates.displayName, FIELD_LIMITS.displayNameMax) || 'Member';
+    payload.displayName = clampStr(updates.displayName, FIELD_LIMITS.displayNameMax) || 'Member';
   }
   if (updates.pharmacyName !== undefined) {
-    payload.pharmacy_name = clampStr(updates.pharmacyName, FIELD_LIMITS.pharmacyNameMax);
+    payload.pharmacyName = clampStr(updates.pharmacyName, FIELD_LIMITS.pharmacyNameMax);
   }
   if (updates.licenseNumber !== undefined) {
-    payload.license_number = clampStr(updates.licenseNumber, FIELD_LIMITS.licenseNumberMax);
+    payload.licenseNumber = clampStr(updates.licenseNumber, FIELD_LIMITS.licenseNumberMax);
   }
   if (updates.phoneNumber !== undefined) {
-    payload.phone_number = clampStr(updates.phoneNumber, FIELD_LIMITS.phoneMax);
+    payload.phoneNumber = clampStr(updates.phoneNumber, FIELD_LIMITS.phoneMax);
   }
   if (updates.preferredWorkspace !== undefined) {
-    payload.preferred_workspace = updates.preferredWorkspace;
+    payload.preferredWorkspace = updates.preferredWorkspace;
   }
   if (updates.roleLocked !== undefined) {
-    payload.role_locked = updates.roleLocked;
+    payload.roleLocked = updates.roleLocked;
   }
   if (updates.notificationsEnabled !== undefined) {
-    payload.notifications_enabled = updates.notificationsEnabled;
+    payload.notificationsEnabled = updates.notificationsEnabled;
   }
 
-  const { error } = await supabase.from('profiles').update(payload).eq('uid', uid);
-  if (error) {
-    console.error('Supabase updateUserProfile error:', error);
-    throw error;
+  const userPath = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
 
-  if (updates.displayName !== undefined && PATTERNS.careCode.test(careCode)) {
-    const { error: codeErr } = await supabase
-      .from('care_codes')
-      .update({
-        display_label: makeDisplayLabel(String(payload.display_name)),
-        updated_at: nowIso,
-      })
-      .eq('code', careCode)
-      .eq('patient_id', uid);
-    if (codeErr) {
-      console.error('Supabase update care_code label error:', codeErr);
+  const normalized = normalizeCareCode(careCode);
+  if (updates.displayName !== undefined && PATTERNS.careCode.test(normalized)) {
+    try {
+      await updateDoc(doc(db, 'careCodes', normalized), {
+        displayLabel: makeDisplayLabel(String(payload.displayName)),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      console.warn('Could not update care code display label:', error);
     }
   }
 }
@@ -348,16 +359,13 @@ export async function lookupCareCode(rawCode: string): Promise<CareCodeRecord | 
   if (!normalized || !PATTERNS.careCode.test(normalized)) {
     return null;
   }
-  const { data, error } = await supabase
-    .from('care_codes')
-    .select('*')
-    .eq('code', normalized)
-    .maybeSingle();
-  if (error) {
-    console.error('Supabase lookupCareCode error:', error);
-    throw error;
+  const path = `careCodes/${normalized}`;
+  try {
+    const snap = await getDoc(doc(db, 'careCodes', normalized));
+    return snap.exists() ? mapCareCode(snap.data()) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
   }
-  return data ? mapCareCode(data as DbRow) : null;
 }
 
 export async function issuePrescription(
@@ -380,53 +388,51 @@ export async function issuePrescription(
   const refillsTotal = Math.max(0, Math.min(FIELD_LIMITS.refillsMax, Math.round(input.refillsTotal)));
   const endDate = calculateEndDate(input.startDate, durationDays);
   const totalDoses = calculateTotalDoses(input.frequency, validTimes.length, durationDays);
-  const nowIso = new Date().toISOString();
+  const path = `prescriptions/${rxId}`;
 
-  const { error } = await supabase.from('prescriptions').insert({
-    rx_id: rxId,
-    rx_number: generateRxNumber(),
-    pharmacist_id: pharmacist.uid,
-    pharmacist_name: clampStr(pharmacist.displayName, FIELD_LIMITS.displayNameMax) || 'Pharmacist',
-    pharmacy_name: clampStr(
-      pharmacist.pharmacyName || 'Pharmamate Clinical Pharmacy',
-      FIELD_LIMITS.pharmacyNameMax,
-    ),
-    pharmacist_phone: clampStr(
-      input.pharmacistPhone || pharmacist.phoneNumber || '',
-      FIELD_LIMITS.phoneMax,
-    ),
-    patient_id: input.patientId,
-    patient_name: clampStr(input.patientName, FIELD_LIMITS.displayNameMax) || 'Patient',
-    patient_care_code: input.patientCareCode,
-    patient_phone: clampStr(input.patientPhone || '', FIELD_LIMITS.phoneMax),
-    medication_name: clampStr(input.medicationName, FIELD_LIMITS.medicationNameMax),
-    generic_name: clampStr(input.genericName, FIELD_LIMITS.genericNameMax),
-    dosage: clampStr(input.dosage, FIELD_LIMITS.dosageMax),
-    form: input.form,
-    frequency: input.frequency,
-    times_of_day: validTimes,
-    duration_days: durationDays,
-    start_date: input.startDate,
-    end_date: endDate,
-    with_food: input.withFood,
-    instructions: clampStr(input.instructions, FIELD_LIMITS.instructionsMax),
-    warnings: clampStr(input.warnings, FIELD_LIMITS.warningsMax),
-    refills_total: refillsTotal,
-    refills_used: 0,
-    status: 'active',
-    total_doses: totalDoses,
-    doses_taken: 0,
-    doses_missed: 0,
-    created_at: nowIso,
-    updated_at: nowIso,
-  });
-
-  if (error) {
-    console.error('Supabase issuePrescription error:', error);
-    throw error;
+  try {
+    await setDoc(doc(db, 'prescriptions', rxId), {
+      rxId,
+      rxNumber: generateRxNumber(),
+      pharmacistId: pharmacist.uid,
+      pharmacistName: clampStr(pharmacist.displayName, FIELD_LIMITS.displayNameMax) || 'Pharmacist',
+      pharmacyName: clampStr(
+        pharmacist.pharmacyName || 'Pharmamate Clinical Pharmacy',
+        FIELD_LIMITS.pharmacyNameMax,
+      ),
+      pharmacistPhone: clampStr(
+        input.pharmacistPhone || pharmacist.phoneNumber || '',
+        FIELD_LIMITS.phoneMax,
+      ),
+      patientId: input.patientId,
+      patientName: clampStr(input.patientName, FIELD_LIMITS.displayNameMax) || 'Patient',
+      patientCareCode: input.patientCareCode,
+      patientPhone: clampStr(input.patientPhone || '', FIELD_LIMITS.phoneMax),
+      medicationName: clampStr(input.medicationName, FIELD_LIMITS.medicationNameMax),
+      genericName: clampStr(input.genericName, FIELD_LIMITS.genericNameMax),
+      dosage: clampStr(input.dosage, FIELD_LIMITS.dosageMax),
+      form: input.form,
+      frequency: input.frequency,
+      timesOfDay: validTimes,
+      durationDays,
+      startDate: input.startDate,
+      endDate,
+      withFood: input.withFood,
+      instructions: clampStr(input.instructions, FIELD_LIMITS.instructionsMax),
+      warnings: clampStr(input.warnings, FIELD_LIMITS.warningsMax),
+      refillsTotal,
+      refillsUsed: 0,
+      status: 'active',
+      totalDoses,
+      dosesTaken: 0,
+      dosesMissed: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 
-  notifyLocalChange('prescriptions');
   return rxId;
 }
 
@@ -441,7 +447,7 @@ export async function updatePrescription(
     patientPhone?: string;
   },
 ): Promise<void> {
-  const payload: DbRow = { updated_at: new Date().toISOString() };
+  const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
   if (updates.instructions !== undefined) {
     payload.instructions = clampStr(updates.instructions, FIELD_LIMITS.instructionsMax);
   }
@@ -452,24 +458,24 @@ export async function updatePrescription(
     payload.status = updates.status;
   }
   if (updates.refillsTotal !== undefined) {
-    payload.refills_total = Math.max(
+    payload.refillsTotal = Math.max(
       0,
       Math.min(FIELD_LIMITS.refillsMax, Math.round(updates.refillsTotal)),
     );
   }
   if (updates.pharmacistPhone !== undefined) {
-    payload.pharmacist_phone = clampStr(updates.pharmacistPhone, FIELD_LIMITS.phoneMax);
+    payload.pharmacistPhone = clampStr(updates.pharmacistPhone, FIELD_LIMITS.phoneMax);
   }
   if (updates.patientPhone !== undefined) {
-    payload.patient_phone = clampStr(updates.patientPhone, FIELD_LIMITS.phoneMax);
+    payload.patientPhone = clampStr(updates.patientPhone, FIELD_LIMITS.phoneMax);
   }
 
-  const { error } = await supabase.from('prescriptions').update(payload).eq('rx_id', rxId);
-  if (error) {
-    console.error('Supabase updatePrescription error:', error);
-    throw error;
+  const path = `prescriptions/${rxId}`;
+  try {
+    await updateDoc(doc(db, 'prescriptions', rxId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
-  notifyLocalChange('prescriptions');
 }
 
 export async function logDoseAtomic(
@@ -482,7 +488,6 @@ export async function logDoseAtomic(
 ): Promise<void> {
   const doseId = makeDoseId(scheduledDate, scheduledTime);
   const cleanNote = clampStr(note, FIELD_LIMITS.doseNoteMax);
-  const nowIso = new Date().toISOString();
 
   let takenDelta = 0;
   let missedDelta = 0;
@@ -493,48 +498,47 @@ export async function logDoseAtomic(
   if (nextStatus === 'taken') takenDelta += 1;
   if (nextStatus === 'missed') missedDelta += 1;
 
-  const { error: logErr } = await supabase.from('dose_logs').upsert(
-    {
-      rx_id: rx.rxId,
-      dose_id: doseId,
-      patient_id: rx.patientId,
-      pharmacist_id: rx.pharmacistId,
-      medication_name: rx.medicationName,
-      dosage: rx.dosage,
-      scheduled_date: scheduledDate,
-      scheduled_time: scheduledTime,
+  const doseRef = doc(db, 'prescriptions', rx.rxId, 'doses', doseId);
+  const rxRef = doc(db, 'prescriptions', rx.rxId);
+  const batch = writeBatch(db);
+
+  if (previousLog) {
+    batch.update(doseRef, {
       status: nextStatus,
       note: cleanNote,
-      recorded_at: previousLog ? previousLog.recordedAt.toISOString() : nowIso,
-      updated_at: nowIso,
-    },
-    { onConflict: 'rx_id,dose_id' },
-  );
-
-  if (logErr) {
-    console.error('Supabase logDoseAtomic upsert error:', logErr);
-    throw logErr;
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.set(doseRef, {
+      doseId,
+      rxId: rx.rxId,
+      patientId: rx.patientId,
+      pharmacistId: rx.pharmacistId,
+      medicationName: rx.medicationName,
+      dosage: rx.dosage,
+      scheduledDate,
+      scheduledTime,
+      status: nextStatus,
+      note: cleanNote,
+      recordedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   }
 
-  const rxUpdate: DbRow = { updated_at: nowIso };
+  const rxUpdate: Record<string, unknown> = { updatedAt: serverTimestamp() };
   if (takenDelta !== 0) {
-    rxUpdate.doses_taken = Math.max(0, rx.dosesTaken + takenDelta);
+    rxUpdate.dosesTaken = Math.max(0, Math.min(FIELD_LIMITS.totalDosesMax, rx.dosesTaken + takenDelta));
   }
   if (missedDelta !== 0) {
-    rxUpdate.doses_missed = Math.max(0, rx.dosesMissed + missedDelta);
+    rxUpdate.dosesMissed = Math.max(0, Math.min(FIELD_LIMITS.totalDosesMax, rx.dosesMissed + missedDelta));
   }
+  batch.update(rxRef, rxUpdate);
 
-  const { error: rxErr } = await supabase
-    .from('prescriptions')
-    .update(rxUpdate)
-    .eq('rx_id', rx.rxId);
-  if (rxErr) {
-    console.error('Supabase logDoseAtomic prescription update error:', rxErr);
-    throw rxErr;
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `prescriptions/${rx.rxId}/doses/${doseId}`);
   }
-
-  notifyLocalChange(`doses:${rx.rxId}`);
-  notifyLocalChange('prescriptions');
 }
 
 export async function sendRxMessage(
@@ -546,38 +550,35 @@ export async function sendRxMessage(
   const cleanBody = clampStr(body, FIELD_LIMITS.messageBodyMax);
   if (!cleanBody) return;
   const messageId = makeSafeId('msg');
-  const nowIso = new Date().toISOString();
+  const path = `prescriptions/${rx.rxId}/messages/${messageId}`;
 
-  const { error } = await supabase.from('rx_messages').insert({
-    message_id: messageId,
-    rx_id: rx.rxId,
-    sender_id: sender.uid,
-    sender_name: clampStr(sender.displayName, FIELD_LIMITS.displayNameMax) || 'Member',
-    sender_role: senderRole,
-    patient_id: rx.patientId,
-    pharmacist_id: rx.pharmacistId,
-    body: cleanBody,
-    is_read: false,
-    created_at: nowIso,
-    updated_at: nowIso,
-  });
-
-  if (error) {
-    console.error('Supabase sendRxMessage error:', error);
-    throw error;
+  try {
+    await setDoc(doc(db, 'prescriptions', rx.rxId, 'messages', messageId), {
+      messageId,
+      rxId: rx.rxId,
+      senderId: sender.uid,
+      senderName: clampStr(sender.displayName, FIELD_LIMITS.displayNameMax) || 'Member',
+      senderRole,
+      patientId: rx.patientId,
+      pharmacistId: rx.pharmacistId,
+      body: cleanBody,
+      isRead: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
-
-  notifyLocalChange(`messages:${rx.rxId}`);
 }
 
 export async function markMessageRead(rxId: string, messageId: string): Promise<void> {
-  const { error } = await supabase
-    .from('rx_messages')
-    .update({ is_read: true, updated_at: new Date().toISOString() })
-    .eq('rx_id', rxId)
-    .eq('message_id', messageId);
-  if (error) {
-    console.error('Supabase markMessageRead error:', error);
+  try {
+    await updateDoc(doc(db, 'prescriptions', rxId, 'messages', messageId), {
+      isRead: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    console.warn('Could not mark message as read:', error);
   }
 }
 
@@ -587,29 +588,27 @@ export async function createRefillRequest(
   patientNote: string,
 ): Promise<string> {
   const reqId = makeSafeId('ref');
-  const nowIso = new Date().toISOString();
+  const path = `refillRequests/${reqId}`;
 
-  const { error } = await supabase.from('refill_requests').insert({
-    req_id: reqId,
-    rx_id: rx.rxId,
-    rx_number: rx.rxNumber,
-    medication_name: rx.medicationName,
-    patient_id: patient.uid,
-    patient_name: clampStr(patient.displayName, FIELD_LIMITS.displayNameMax) || 'Patient',
-    pharmacist_id: rx.pharmacistId,
-    status: 'pending',
-    patient_note: clampStr(patientNote, FIELD_LIMITS.refillNoteMax),
-    pharmacist_note: '',
-    created_at: nowIso,
-    updated_at: nowIso,
-  });
-
-  if (error) {
-    console.error('Supabase createRefillRequest error:', error);
-    throw new Error(error.message || 'Could not send refill request.');
+  try {
+    await setDoc(doc(db, 'refillRequests', reqId), {
+      reqId,
+      rxId: rx.rxId,
+      rxNumber: rx.rxNumber,
+      medicationName: rx.medicationName,
+      patientId: patient.uid,
+      patientName: clampStr(patient.displayName, FIELD_LIMITS.displayNameMax) || 'Patient',
+      pharmacistId: rx.pharmacistId,
+      status: 'pending',
+      patientNote: clampStr(patientNote, FIELD_LIMITS.refillNoteMax),
+      pharmacistNote: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 
-  notifyLocalChange('refills');
   return reqId;
 }
 
@@ -619,48 +618,50 @@ export async function resolveRefillRequestAtomic(
   pharmacistNote: string,
 ): Promise<void> {
   const note = clampStr(pharmacistNote, FIELD_LIMITS.refillNoteMax);
-  const { error } = await supabase.rpc('resolve_refill_request', {
-    p_req_id: req.reqId,
-    p_decision: decision,
-    p_note: note,
+  const reqRef = doc(db, 'refillRequests', req.reqId);
+  const rxRef = doc(db, 'prescriptions', req.rxId);
+  const batch = writeBatch(db);
+
+  batch.update(reqRef, {
+    status: decision,
+    pharmacistNote: note,
+    updatedAt: serverTimestamp(),
   });
 
-  if (error) {
-    console.error('Supabase resolveRefillRequestAtomic RPC error:', error);
+  if (decision === 'approved') {
+    let rxSnap;
+    try {
+      rxSnap = await getDoc(rxRef);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `prescriptions/${req.rxId}`);
+    }
+    if (rxSnap.exists()) {
+      const data = rxSnap.data();
+      const currentTotal = Number(data.refillsTotal) || 0;
+      const currentUsed = Number(data.refillsUsed) || 0;
+      const rxUpdate: Record<string, unknown> = { updatedAt: serverTimestamp() };
 
-    // Fallback to direct RLS-protected updates if the RPC isn't present in schema cache
-    if (error.code === 'PGRST202' || error.code === '42883') {
-      const nowIso = new Date().toISOString();
-      const { error: reqErr } = await supabase
-        .from('refill_requests')
-        .update({ status: decision, pharmacist_note: note, updated_at: nowIso })
-        .eq('req_id', req.reqId);
-      if (reqErr) {
-        console.error('Supabase refill_requests fallback update error:', reqErr);
-        throw new Error(reqErr.message || 'Unable to update refill request.');
+      if (currentUsed < currentTotal) {
+        rxUpdate.refillsUsed = currentUsed + 1;
+      } else if (currentTotal < FIELD_LIMITS.refillsMax) {
+        // Renewal request when all original refills were already used
+        rxUpdate.refillsTotal = currentTotal + 1;
+        rxUpdate.refillsUsed = currentUsed + 1;
       }
 
-      if (decision === 'approved' && req.status !== 'approved') {
-        const { data: rxRow, error: rxFetchErr } = await supabase
-          .from('prescriptions')
-          .select('refills_used')
-          .eq('rx_id', req.rxId)
-          .maybeSingle();
-        if (!rxFetchErr && rxRow) {
-          const nextUsed = Number((rxRow as DbRow).refills_used || 0) + 1;
-          await supabase
-            .from('prescriptions')
-            .update({ refills_used: nextUsed, updated_at: nowIso })
-            .eq('rx_id', req.rxId);
-        }
+      if (data.status === 'completed' || data.status === 'paused') {
+        rxUpdate.status = 'active';
       }
-    } else {
-      throw new Error(error.message || 'Unable to process this refill request.');
+
+      batch.update(rxRef, rxUpdate);
     }
   }
 
-  notifyLocalChange('refills');
-  notifyLocalChange('prescriptions');
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `refillRequests/${req.reqId}`);
+  }
 }
 
 export interface AddSelfMedicationInput {
@@ -674,7 +675,7 @@ export interface AddSelfMedicationInput {
 
 /**
  * Allows a patient to manually enter their prescribed medicine name and times.
- * Sets pharmacist_id = patient_id = profile.uid so it passes Supabase RLS immediately.
+ * Sets pharmacistId = patientId = profile.uid so it passes Firestore security rules immediately.
  */
 export async function addSelfManagedMedication(
   profile: UserProfile,
@@ -711,47 +712,45 @@ export async function addSelfManagedMedication(
   const startDate = formatDateISO(new Date());
   const endDate = calculateEndDate(startDate, durationDays);
   const rxId = makeSafeId('rx');
-  const nowIso = new Date().toISOString();
+  const path = `prescriptions/${rxId}`;
 
-  const { error } = await supabase.from('prescriptions').insert({
-    rx_id: rxId,
-    rx_number: generateRxNumber(),
-    pharmacist_id: profile.uid,
-    pharmacist_name: 'Added by you',
-    pharmacy_name: 'Self-added medicine',
-    pharmacist_phone: clampStr(profile.phoneNumber || '', FIELD_LIMITS.phoneMax),
-    patient_id: profile.uid,
-    patient_name: clampStr(profile.displayName, FIELD_LIMITS.displayNameMax) || 'Patient',
-    patient_care_code: profile.careCode,
-    patient_phone: clampStr(profile.phoneNumber || '', FIELD_LIMITS.phoneMax),
-    medication_name: medicationName,
-    generic_name: '',
-    dosage: clampStr(input.dosage || 'As prescribed', FIELD_LIMITS.dosageMax) || 'As prescribed',
-    form: 'tablet',
-    frequency,
-    times_of_day: cleanTimes,
-    duration_days: durationDays,
-    start_date: startDate,
-    end_date: endDate,
-    with_food: input.withFood ?? 'anytime',
-    instructions: clampStr(input.instructions || '', FIELD_LIMITS.instructionsMax),
-    warnings: '',
-    refills_total: 0,
-    refills_used: 0,
-    status: 'active',
-    total_doses: calculateTotalDoses(frequency, cleanTimes.length, durationDays),
-    doses_taken: 0,
-    doses_missed: 0,
-    created_at: nowIso,
-    updated_at: nowIso,
-  });
-
-  if (error) {
-    console.error('Supabase addSelfManagedMedication error:', error);
-    throw error;
+  try {
+    await setDoc(doc(db, 'prescriptions', rxId), {
+      rxId,
+      rxNumber: generateRxNumber(),
+      pharmacistId: profile.uid,
+      pharmacistName: 'Added by you',
+      pharmacyName: 'Self-added medicine',
+      pharmacistPhone: clampStr(profile.phoneNumber || '', FIELD_LIMITS.phoneMax),
+      patientId: profile.uid,
+      patientName: clampStr(profile.displayName, FIELD_LIMITS.displayNameMax) || 'Patient',
+      patientCareCode: profile.careCode,
+      patientPhone: clampStr(profile.phoneNumber || '', FIELD_LIMITS.phoneMax),
+      medicationName,
+      genericName: '',
+      dosage: clampStr(input.dosage || 'As prescribed', FIELD_LIMITS.dosageMax) || 'As prescribed',
+      form: 'tablet',
+      frequency,
+      timesOfDay: cleanTimes,
+      durationDays,
+      startDate,
+      endDate,
+      withFood: input.withFood ?? 'anytime',
+      instructions: clampStr(input.instructions || '', FIELD_LIMITS.instructionsMax),
+      warnings: '',
+      refillsTotal: 0,
+      refillsUsed: 0,
+      status: 'active',
+      totalDoses: calculateTotalDoses(frequency, cleanTimes.length, durationDays),
+      dosesTaken: 0,
+      dosesMissed: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 
-  notifyLocalChange('prescriptions');
   return rxId;
 }
 
@@ -761,44 +760,22 @@ export function subscribePrescriptions(
   onData: (rows: Prescription[]) => void,
   onError?: (err: unknown) => void,
 ): () => void {
-  const col = scopeColumn(scopeField);
-  let active = true;
+  const path = 'prescriptions';
+  const q = query(collection(db, path), where(scopeField, '==', uid), limit(50));
 
-  const load = async () => {
-    const { data, error } = await supabase
-      .from('prescriptions')
-      .select('*')
-      .eq(col, uid)
-      .order('created_at', { ascending: false })
-      .limit(50);
-    if (!active) return;
-    if (error) {
-      console.error('Supabase prescriptions fetch error:', error);
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => mapPrescription(d.data()))
+        .sort((a, b) => b.createdAt.toMillis() - a.createdAt.toMillis());
+      onData(list);
+    },
+    (error) => {
       onError?.(error);
-      return;
-    }
-    onData(((data ?? []) as DbRow[]).map(mapPrescription));
-  };
-
-  void load();
-
-  const handleLocal = () => void load();
-  localBus.addEventListener('prescriptions', handleLocal);
-
-  const channel = supabase
-    .channel(`rx-${col}-${uid}`)
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'prescriptions', filter: `${col}=eq.${uid}` },
-      () => void load(),
-    )
-    .subscribe();
-
-  return () => {
-    active = false;
-    localBus.removeEventListener('prescriptions', handleLocal);
-    void supabase.removeChannel(channel);
-  };
+      handleFirestoreError(error, OperationType.LIST, path);
+    },
+  );
 }
 
 export function subscribeRefillRequests(
@@ -807,44 +784,22 @@ export function subscribeRefillRequests(
   onData: (rows: RefillRequest[]) => void,
   onError?: (err: unknown) => void,
 ): () => void {
-  const col = scopeColumn(scopeField);
-  let active = true;
+  const path = 'refillRequests';
+  const q = query(collection(db, path), where(scopeField, '==', uid), limit(50));
 
-  const load = async () => {
-    const { data, error } = await supabase
-      .from('refill_requests')
-      .select('*')
-      .eq(col, uid)
-      .order('created_at', { ascending: false })
-      .limit(50);
-    if (!active) return;
-    if (error) {
-      console.error('Supabase refill_requests fetch error:', error);
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => mapRefillRequest(d.data()))
+        .sort((a, b) => b.createdAt.toMillis() - a.createdAt.toMillis());
+      onData(list);
+    },
+    (error) => {
       onError?.(error);
-      return;
-    }
-    onData(((data ?? []) as DbRow[]).map(mapRefillRequest));
-  };
-
-  void load();
-
-  const handleLocal = () => void load();
-  localBus.addEventListener('refills', handleLocal);
-
-  const channel = supabase
-    .channel(`refills-${col}-${uid}`)
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'refill_requests', filter: `${col}=eq.${uid}` },
-      () => void load(),
-    )
-    .subscribe();
-
-  return () => {
-    active = false;
-    localBus.removeEventListener('refills', handleLocal);
-    void supabase.removeChannel(channel);
-  };
+      handleFirestoreError(error, OperationType.LIST, path);
+    },
+  );
 }
 
 export function subscribeDoseLogs(
@@ -854,49 +809,24 @@ export function subscribeDoseLogs(
   onData: (map: Record<string, DoseLog>) => void,
   onError?: (err: unknown) => void,
 ): () => void {
-  const col = scopeColumn(scopeField);
-  let active = true;
+  const path = `prescriptions/${rxId}/doses`;
+  const q = query(collection(db, 'prescriptions', rxId, 'doses'), where(scopeField, '==', uid), limit(120));
 
-  const load = async () => {
-    const { data, error } = await supabase
-      .from('dose_logs')
-      .select('*')
-      .eq('rx_id', rxId)
-      .eq(col, uid)
-      .limit(120);
-    if (!active) return;
-    if (error) {
-      console.error('Supabase dose_logs fetch error:', error);
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const map: Record<string, DoseLog> = {};
+      for (const d of snapshot.docs) {
+        const log = mapDoseLog(d.data());
+        map[log.doseId] = log;
+      }
+      onData(map);
+    },
+    (error) => {
       onError?.(error);
-      return;
-    }
-    const map: Record<string, DoseLog> = {};
-    for (const row of (data ?? []) as DbRow[]) {
-      const log = mapDoseLog(row);
-      map[log.doseId] = log;
-    }
-    onData(map);
-  };
-
-  void load();
-
-  const handleLocal = () => void load();
-  localBus.addEventListener(`doses:${rxId}`, handleLocal);
-
-  const channel = supabase
-    .channel(`doses-${rxId}-${uid}`)
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'dose_logs', filter: `rx_id=eq.${rxId}` },
-      () => void load(),
-    )
-    .subscribe();
-
-  return () => {
-    active = false;
-    localBus.removeEventListener(`doses:${rxId}`, handleLocal);
-    void supabase.removeChannel(channel);
-  };
+      handleFirestoreError(error, OperationType.LIST, path);
+    },
+  );
 }
 
 export function subscribeMessages(
@@ -906,43 +836,20 @@ export function subscribeMessages(
   onData: (rows: RxMessage[]) => void,
   onError?: (err: unknown) => void,
 ): () => void {
-  const col = scopeColumn(scopeField);
-  let active = true;
+  const path = `prescriptions/${rxId}/messages`;
+  const q = query(collection(db, 'prescriptions', rxId, 'messages'), where(scopeField, '==', uid), limit(100));
 
-  const load = async () => {
-    const { data, error } = await supabase
-      .from('rx_messages')
-      .select('*')
-      .eq('rx_id', rxId)
-      .eq(col, uid)
-      .order('created_at', { ascending: true })
-      .limit(100);
-    if (!active) return;
-    if (error) {
-      console.error('Supabase rx_messages fetch error:', error);
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => mapMessage(d.data()))
+        .sort((a, b) => a.createdAt.toMillis() - b.createdAt.toMillis());
+      onData(list);
+    },
+    (error) => {
       onError?.(error);
-      return;
-    }
-    onData(((data ?? []) as DbRow[]).map(mapMessage));
-  };
-
-  void load();
-
-  const handleLocal = () => void load();
-  localBus.addEventListener(`messages:${rxId}`, handleLocal);
-
-  const channel = supabase
-    .channel(`msgs-${rxId}-${uid}`)
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'rx_messages', filter: `rx_id=eq.${rxId}` },
-      () => void load(),
-    )
-    .subscribe();
-
-  return () => {
-    active = false;
-    localBus.removeEventListener(`messages:${rxId}`, handleLocal);
-    void supabase.removeChannel(channel);
-  };
+      handleFirestoreError(error, OperationType.LIST, path);
+    },
+  );
 }

@@ -1,4 +1,4 @@
-import type { AppTimestamp } from '../lib/supabase';
+import type { AppTimestamp } from '../lib/firebase';
 
 export type WorkspaceMode = 'patient' | 'pharmacist';
 

@@ -350,24 +350,23 @@ service cloud.firestore {
         (
           isAdmin() ||
           (
-            existing().status in ['active', 'paused'] &&
+            // Pharmacist updates prescription guidance, status, or refills (including renewing completed scripts)
             (
-              // Pharmacist updates prescription guidance, status, or refills
-              (
-                existing().pharmacistId == request.auth.uid &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'instructions', 'warnings', 'status', 'withFood',
-                  'timesOfDay', 'refillsTotal', 'refillsUsed',
-                  'pharmacistPhone', 'patientPhone', 'updatedAt'
-                ])
-              ) ||
-              // Patient logs adherence count updates (synced atomically with doses subcollection)
-              (
-                existing().patientId == request.auth.uid &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'dosesTaken', 'dosesMissed', 'updatedAt'
-                ])
-              )
+              existing().status in ['active', 'paused', 'completed'] &&
+              existing().pharmacistId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'instructions', 'warnings', 'status', 'withFood',
+                'timesOfDay', 'refillsTotal', 'refillsUsed',
+                'pharmacistPhone', 'patientPhone', 'updatedAt'
+              ])
+            ) ||
+            // Patient logs adherence count updates (synced atomically with doses subcollection)
+            (
+              existing().status in ['active', 'paused'] &&
+              existing().patientId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'dosesTaken', 'dosesMissed', 'updatedAt'
+              ])
             )
           )
         );
@@ -525,7 +524,7 @@ service cloud.firestore {
         rxExists(incoming().rxId) &&
         rxDoc(incoming().rxId).data.patientId == request.auth.uid &&
         rxDoc(incoming().rxId).data.pharmacistId == incoming().pharmacistId &&
-        rxDoc(incoming().rxId).data.refillsUsed < rxDoc(incoming().rxId).data.refillsTotal;
+        rxDoc(incoming().rxId).data.status in ['active', 'paused', 'completed'];
 
       allow update: if isVerifiedUser() &&
         isValidId(reqId) &&
