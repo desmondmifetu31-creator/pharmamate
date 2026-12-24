@@ -1,0 +1,35 @@
+{
+  "appId": "com.Xenox.Pharmamate",
+  "appName": "Pharmamate",
+  "webDir": "dist",
+  "server": {
+    "url": "https://pharmamate-yon4.onrender.com",
+    "cleartext": false,
+    "allowNavigation": [
+      "pharmamate-yon4.onrender.com",
+      "pharmamate-d15f0.firebaseapp.com",
+      "accounts.google.com"
+    ]
+  },
+  "android": {
+    "backgroundColor": "#F2F7F5",
+    "allowMixedContent": false
+  },
+  "ios": {
+    "backgroundColor": "#F2F7F5",
+    "contentInset": "automatic"
+  },
+  "plugins": {
+    "FirebaseAuthentication": {
+      "skipNativeAuth": true,
+      "providers": ["google.com"]
+    },
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_icon_config_sample",
+      "iconColor": "#0F766E"
+    },
+    "PushNotifications": {
+      "presentationOptions": ["badge", "sound", "alert"]
+    }
+  }
+}

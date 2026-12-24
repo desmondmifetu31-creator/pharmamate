@@ -15,6 +15,14 @@ import {
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleProvider } from './lib/firebase';
 import {
+  initNativePushNotifications,
+  isNativeApp,
+  nativeGoogleSignIn,
+  nativeSignOut,
+  requestNativeNotificationPermission,
+  syncNativeDoseAlarms,
+} from './lib/nativeBridge';
+import {
   type AddSelfMedicationInput,
   type AuthUserSummary,
   addSelfManagedMedication,
@@ -360,7 +368,37 @@ function PharmamateWorkspace() {
   );
 
   useEffect(() => {
+    if (!isNativeApp() || workspaceMode !== 'patient' || !profile?.uid) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void syncNativeDoseAlarms(prescriptions);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [workspaceMode, profile?.uid, activeScheduleSignature, prescriptions]);
+
+  useEffect(() => {
+    if (!isNativeApp() || !profile?.uid) {
+      return;
+    }
+    let cleanup = () => {};
+    void initNativePushNotifications({
+      onOpen: (data) => {
+        if (workspaceMode === 'patient') {
+          setPatientTab(data.type === 'dose_alarm' ? 'schedule' : 'prescriptions');
+        } else {
+          setPharmacistTab(data.type === 'refill' ? 'refills' : 'messages');
+        }
+      },
+    }).then((fn) => {
+      cleanup = fn;
+    });
+    return () => cleanup();
+  }, [profile?.uid, workspaceMode]);
+
+  useEffect(() => {
     if (
+      isNativeApp() ||
       workspaceMode !== 'patient' ||
       !profile?.uid ||
       !profile.notificationsEnabled ||
@@ -380,7 +418,11 @@ function PharmamateWorkspace() {
     setAuthError(null);
     setAuthNotice(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      if (isNativeApp()) {
+        await nativeGoogleSignIn();
+      } else {
+        await signInWithPopup(auth, googleProvider);
+      }
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -426,6 +468,7 @@ function PharmamateWorkspace() {
   };
 
   const handleSignOut = async () => {
+    await nativeSignOut();
     await signOut(auth);
     setRoleError(null);
     setMessageRx(null);
@@ -488,7 +531,26 @@ function PharmamateWorkspace() {
   };
 
   const handleEnableBrowserNotifications = async () => {
-    if (typeof window === 'undefined' || !('Notification' in window) || !profile) return;
+    if (!profile) return;
+    if (isNativeApp()) {
+      const granted = await requestNativeNotificationPermission();
+      if (granted) {
+        setNotifPermission('granted');
+        await updateUserProfile(profile.uid, profile.careCode, { notificationsEnabled: true });
+        setProfile({ ...profile, notificationsEnabled: true });
+        const count = await syncNativeDoseAlarms(prescriptions);
+        setPushActive(true);
+        showToast(
+          count > 0
+            ? `Daily phone alarms enabled for ${count} scheduled dose(s).`
+            : 'Phone reminders are turned on!',
+        );
+      } else {
+        showToast('Please allow notifications in your phone Settings to get medicine alarms.');
+      }
+      return;
+    }
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
     try {
       const permission = await Notification.requestPermission();
       setNotifPermission(permission);

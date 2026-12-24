@@ -9,9 +9,19 @@
     "start": "NODE_ENV=production node server.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.mjs",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "cap:sync": "npx cap sync",
+    "cap:android": "npx cap open android",
+    "cap:ios": "npx cap open ios"
   },
   "dependencies": {
+    "@capacitor-firebase/authentication": "7",
+    "@capacitor/android": "7",
+    "@capacitor/cli": "7",
+    "@capacitor/core": "7",
+    "@capacitor/ios": "7",
+    "@capacitor/local-notifications": "7",
+    "@capacitor/push-notifications": "7",
     "@google/genai": "^2.4.0",
     "@supabase/supabase-js": "^2.121.0",
     "@tailwindcss/vite": "^4.3.3",
