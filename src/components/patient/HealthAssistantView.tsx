@@ -237,6 +237,9 @@ function HealthAssistantViewInner({
   const liveActiveRef = useRef<boolean>(false);
   const sessionReadyRef = useRef<boolean>(false);
   const silentGainRef = useRef<GainNode | null>(null);
+  const pendingEndCallRef = useRef<boolean>(false);
+  const endCallTurnDoneRef = useRef<boolean>(false);
+  const endCallTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     voiceStateRef.current = voiceState;
@@ -272,6 +275,12 @@ function HealthAssistantViewInner({
   const stopVoiceSession = useCallback(() => {
     liveActiveRef.current = false;
     sessionReadyRef.current = false;
+    pendingEndCallRef.current = false;
+    endCallTurnDoneRef.current = false;
+    if (endCallTimerRef.current !== null) {
+      window.clearTimeout(endCallTimerRef.current);
+      endCallTimerRef.current = null;
+    }
     clearPlaybackQueue();
 
     try {
@@ -363,6 +372,12 @@ function HealthAssistantViewInner({
     setVoiceState('connecting');
     setVoiceTranscripts([]);
     sessionReadyRef.current = false;
+    pendingEndCallRef.current = false;
+    endCallTurnDoneRef.current = false;
+    if (endCallTimerRef.current !== null) {
+      window.clearTimeout(endCallTimerRef.current);
+      endCallTimerRef.current = null;
+    }
 
     // Create & unlock AudioContexts synchronously inside the tap gesture
     // so iOS Safari and mobile browsers allow voice playback after getUserMedia.
@@ -585,6 +600,36 @@ function HealthAssistantViewInner({
         return;
       }
 
+      if (data.type === 'toolCall' && data.name === 'end_call') {
+        const callId = typeof data.id === 'string' ? data.id : `call_${Date.now()}`;
+        pendingEndCallRef.current = true;
+        endCallTurnDoneRef.current = false;
+        if (endCallTimerRef.current !== null) {
+          window.clearTimeout(endCallTimerRef.current);
+        }
+        // Fallback safety hangup in case final turnComplete or audio never arrives
+        endCallTimerRef.current = window.setTimeout(() => {
+          if (liveActiveRef.current) stopVoiceSession();
+        }, 9000);
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({
+              type: 'toolResponse',
+              id: callId,
+              name: 'end_call',
+              response: {
+                output: {
+                  status: 'ending_call',
+                  instruction:
+                    'Say one warm, brief goodbye sentence (wish them good health and let them know you are always here when they need you). The app will hang up cleanly once you finish speaking.',
+                },
+              },
+            }),
+          );
+        }
+        return;
+      }
+
       if (data.type === 'inputTranscript' && typeof data.text === 'string') {
         appendTranscriptDelta('user', data.text);
         return;
@@ -618,12 +663,36 @@ function HealthAssistantViewInner({
           sourceNode.onended = () => {
             activeSourcesRef.current.delete(sourceNode);
             if (activeSourcesRef.current.size === 0 && liveActiveRef.current) {
-              setVoiceState('listening');
+              if (pendingEndCallRef.current && endCallTurnDoneRef.current) {
+                if (endCallTimerRef.current !== null) {
+                  window.clearTimeout(endCallTimerRef.current);
+                }
+                endCallTimerRef.current = window.setTimeout(() => {
+                  if (liveActiveRef.current) stopVoiceSession();
+                }, 400);
+              } else {
+                setVoiceState('listening');
+              }
             }
           };
           sourceNode.start(startAt);
         } catch {
           // Ignore malformed audio chunk
+        }
+        return;
+      }
+
+      if (data.type === 'turnComplete') {
+        if (pendingEndCallRef.current) {
+          endCallTurnDoneRef.current = true;
+          if (activeSourcesRef.current.size === 0) {
+            if (endCallTimerRef.current !== null) {
+              window.clearTimeout(endCallTimerRef.current);
+            }
+            endCallTimerRef.current = window.setTimeout(() => {
+              if (liveActiveRef.current) stopVoiceSession();
+            }, 450);
+          }
         }
         return;
       }
