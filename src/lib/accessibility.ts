@@ -49,17 +49,31 @@ export function stopSpeaking(): void {
   }
 }
 
-export function speakText(text: string): void {
-  if (!canSpeak()) return;
+export interface SpeakCallbacks {
+  onStart?: () => void;
+  onBoundary?: () => void;
+  onEnd?: () => void;
+}
+
+export function speakText(text: string, callbacks?: SpeakCallbacks): void {
+  if (!canSpeak()) {
+    callbacks?.onEnd?.();
+    return;
+  }
   try {
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
+    const spokenText = text.replace(/\bletic(?:ia|a)\b/gi, 'Letisha');
+    const utterance = new SpeechSynthesisUtterance(spokenText);
     utterance.rate = 0.88; // Calm, clear pace for elderly listeners
     utterance.pitch = 1;
     utterance.volume = 1;
+    utterance.onstart = () => callbacks?.onStart?.();
+    utterance.onboundary = () => callbacks?.onBoundary?.();
+    utterance.onend = () => callbacks?.onEnd?.();
+    utterance.onerror = () => callbacks?.onEnd?.();
     window.speechSynthesis.speak(utterance);
   } catch {
-    // Ignore synthesis errors
+    callbacks?.onEnd?.();
   }
 }
 

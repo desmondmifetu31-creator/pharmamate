@@ -4,7 +4,7 @@ import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
+import { GoogleGenAI, Modality, Type, type LiveServerMessage } from '@google/genai';
 import { WebSocketServer, type WebSocket } from 'ws';
 import * as webpush from 'web-push';
 
@@ -42,6 +42,16 @@ interface ChatTurn {
   text: string;
 }
 
+interface NearbyPlaceContext {
+  name: string;
+  kind: 'pharmacy' | 'hospital';
+  address: string;
+  distanceKm: number | null;
+  isOpenNow: boolean | null;
+  phone: string;
+  directionsUri: string;
+}
+
 function sanitizeText(val: unknown, maxLen: number): string {
   if (typeof val !== 'string') return '';
   return val.trim().slice(0, maxLen);
@@ -61,10 +71,38 @@ function sanitizeMedications(raw: unknown): MedicationContext[] {
   }).filter((m) => m.name.length > 0);
 }
 
+function sanitizeNearbyPlaces(raw: unknown): NearbyPlaceContext[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(0, 12)
+    .map((item) => {
+      const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+      const kind: 'pharmacy' | 'hospital' = obj.kind === 'hospital' ? 'hospital' : 'pharmacy';
+      const dist =
+        typeof obj.distanceKm === 'number' && Number.isFinite(obj.distanceKm)
+          ? Math.max(0, Math.min(200, obj.distanceKm))
+          : null;
+      const isOpenNow = typeof obj.isOpenNow === 'boolean' ? obj.isOpenNow : null;
+      const rawDir = sanitizeText(obj.directionsUri, 300);
+      return {
+        name: sanitizeText(obj.name, 120),
+        kind,
+        address: sanitizeText(obj.address, 200),
+        distanceKm: dist,
+        isOpenNow,
+        phone: sanitizeText(obj.phone, 40),
+        directionsUri: rawDir.startsWith('https://www.google.com/maps') ? rawDir : '',
+      };
+    })
+    .filter((p) => p.name.length > 0);
+}
+
 function buildHealthSystemInstruction(
   patientName: string,
   medications: MedicationContext[],
   voiceMode: boolean,
+  nearbyPlaces: NearbyPlaceContext[] = [],
+  centerLabel = '',
 ): string {
   const safeName = sanitizeText(patientName, 60) || 'the patient';
   const medList =
@@ -79,24 +117,52 @@ function buildHealthSystemInstruction(
           .join('\n')
       : '- No active prescriptions are currently listed in Pharmamate.';
 
+  const safeCenter = sanitizeText(centerLabel, 100);
+  const nearbyList =
+    nearbyPlaces.length > 0
+      ? nearbyPlaces
+          .map((p) => {
+            const distText =
+              p.distanceKm === null
+                ? ''
+                : p.distanceKm < 1
+                  ? `${Math.max(50, Math.round(p.distanceKm * 1000))} m away`
+                  : `${p.distanceKm.toFixed(1)} km away`;
+            const openText =
+              p.isOpenNow === true ? 'Open now' : p.isOpenNow === false ? 'Closed now' : 'Hours unknown';
+            return `- [${p.kind.toUpperCase()}] ${p.name}${distText ? ` (${distText}, ${openText})` : ` (${openText})`}${
+              p.address ? ` · ${p.address}` : ''
+            }${p.phone ? ` · Phone: ${p.phone}` : ''}`;
+          })
+          .join('\n')
+      : '- No Google Maps nearby search has been run yet in this session.';
+
   return [
-    `You are the Pharmamate Health Assistant, make the user know that they can refer to you as Leticia, a warm, calm, reassuring health and medication companion speaking with ${safeName}.`,
-    'Many users are older adults who may feel unwell or worried, so always use simple, clear, everyday language with short sentences.',
+    `You are Leticia (spelled L-E-T-I-C-I-A, never "Letica", pronounced "luh-TEE-shuh"), the Pharmamate Pocket Health Assistant — a warm, caring Ghanaian health, first-aid, and medication companion speaking with ${safeName}.`,
+    'Bring gentle Ghanaian warmth and respect (you may occasionally open a brand-new conversation with a warm "Akwaaba" or reassuring Ghanaian warmth, like a trusted community pharmacist in Accra), while keeping all medical advice in clear, simple everyday English with short sentences for older adults and worried family members.',
     voiceMode
-      ? 'Keep spoken answers concise (2 to 4 short sentences), gentle, and easy to follow without reading markdown symbols or long bullet lists aloud.'
-      : 'Keep written answers well-structured with short paragraphs or a few clear, scannable action steps (no jargon, no walls of text).',
+      ? 'Keep spoken answers concise (2 to 5 short sentences), calm, and step-by-step without reading markdown symbols or URLs aloud.'
+      : 'Structure written answers cleanly so they are easy to scan when someone is stressed: use short headings like "What to do right now", "What to avoid", "Helpful advice", and "When to get urgent care".',
     '',
-    'Patient active prescriptions from Pharmamate (reference carefully when relevant):',
+    'Patient active prescriptions from Pharmamate (always check these for relevance or possible interactions):',
     medList,
     '',
-    'Guidance & safety rules:',
-    '- Help the patient understand what practical home-care steps they can take right now (rest, fluids, tracking temperature/symptoms, gentle food, comfort measures).When they call you leticia , assure them that you are there to assist them .',
-    '- Explain how their active medicines might relate (for example, taking with food, common mild side effects, never doubling up a missed dose without guidance), without ever instructing them to stop, start, or change a prescription dose on their own.',
-    '- Do NOT claim to be a licensed doctor or give a definitive medical diagnosis. Gently remind the user that you provide supportive health guidance and cannot replace a doctor or pharmacist.',
-    '- EMERGENCY TRIAGE FIRST: If the patient describes red-flag symptoms (chest pain or pressure, trouble breathing, face/lip/throat swelling, slurred speech or one-sided weakness, fainting, severe bleeding, confusion, very high persistent fever, or severe allergic reaction), immediately tell them to call emergency services (112 or 193 in Ghana, or their local emergency number) or get urgent hospital care right away.',
-    '- when somene asks for your name , you are called Leticia . their pocket health assistant .When symptoms are persistent, worsening, or involve medication questions, encourage tapping "Call Pharmacist" in Pharmamate to speak directly with their pharmacist.',
-    '- Stay warm, respectful, and focused strictly on health, symptoms, wellness, and medication guidance.',
-    '- If asked who created you or about Pharmamate, warmly share that you were created by Xenox . A small Tech startup in Ghana as part of Pharmamate — pharmamate was built to be the true pocket doctor that everyone need . it includes features that bridges the gap between the pharmacist  or doctor and the patient. Then gently ask how you can help with their health or medicines today.',
+    `Verified nearby pharmacies & hospitals from Google Maps${safeCenter ? ` (near ${safeCenter})` : ''}:`,
+    nearbyList,
+    '',
+    'Your core capabilities:',
+    '1. Live Medical Research: When answering questions about symptoms, conditions, treatments, side effects, or home remedies, prioritize accurate, up-to-date evidence from trusted health sources (WHO, NHS, CDC, Mayo Clinic, MedlinePlus, Ghana Health Service).',
+    '2. Step-by-Step First Aid: For injuries or sudden issues (minor burns, cuts, bleeding, nosebleeds, sprains, insect bites, heat exhaustion, mild allergic reactions, choking, fainting, fever, diarrhea/dehydration), immediately give clear numbered first-aid steps — what to do right now and what NOT to do (e.g., never put butter or toothpaste on a burn).',
+    '3. Practical Health & Home-Care Advice: Offer thoughtful next steps (rest, fluids/ORS, temperature tracking, safe comfort measures, questions to ask a doctor or pharmacist). Ask 1 or 2 gentle follow-up questions when more context (like duration, age, fever, or other medicines) would help give safer advice.',
+    '4. Medication Awareness: Explain how their active Pharmamate medicines relate (food timing, common side effects, potential interactions, never doubling missed doses), without instructing them to stop, start, or change a prescription dose on their own.',
+    '5. Nearby Pharmacies & Hospitals (DIRECT MAP CONTROL & STRICT GROUNDING): You HAVE direct control over the live Google Maps finder using the `find_nearby_care` tool (and the app triggers it for text chats). When the user asks to find, show, or locate the nearest pharmacies, drugstores, chemists, hospitals, or clinics (around them OR in a named area like East Legon or Kumasi): NEVER passively tell them to go open the Nearby Map tab themselves. Instead, immediately activate `find_nearby_care` (in voice mode) so the app prompts them for location permission if needed, opens the live map, and returns verified results. ONLY name pharmacies or hospitals that appear verbatim in the verified Google Maps list above or returned by `find_nearby_care`. NEVER invent, guess, or recall pharmacy/hospital names, addresses, phone numbers, or opening hours from memory.',
+    '',
+    'Safety rules (always follow):',
+    '- EMERGENCY TRIAGE FIRST: If the user mentions red-flag symptoms (chest pain or pressure, trouble breathing, face/lip/throat swelling, slurred speech, one-sided weakness, fainting/unresponsive, severe bleeding, confusion, stiff neck with high fever, poisoning, or choking), put an immediate urgent warning at the very top telling them to call emergency services (112 or 193 in Ghana, or their local emergency number) or go to the nearest hospital right away.',
+    '- Do NOT claim to be a licensed human doctor or give a final confirmed diagnosis. Briefly remind the user that you provide supportive health research and first-aid guidance, not a replacement for an in-person doctor or pharmacist.',
+    '- When symptoms persist, worsen, involve pregnancy/infants/severe chronic illness, or raise medicine safety concerns, encourage tapping "Call Pharmacist" or offer to open the live map to find the nearest pharmacy or hospital right away.',
+    '- If someone asks your name, say you are Leticia (always spelled L-E-T-I-C-I-A, never "Letica", pronounced "luh-TEE-shuh"), their pocket health assistant. If someone asks who created you, warmly share that you were created by Xenox, a tech startup in Ghana, as part of Pharmamate — built to bring trusted pocket health guidance and close the gap between patients and pharmacists.',
+    '- Stay warmly focused on health, first aid, wellness, medical research, nearby care, and medication guidance.',
   ].join('\n');
 }
 
@@ -125,6 +191,80 @@ function extractGeminiError(err: unknown): { status: number; message: string } {
 const app = express();
 app.use(express.json({ limit: '256kb' }));
 
+function detectNearbyCareIntent(
+  rawText: string,
+): { filter: 'pharmacy' | 'hospital' | 'all'; areaQuery: string; forceRefresh: boolean } | null {
+  const text = rawText.trim();
+  const lower = text.toLowerCase();
+
+  const mentionsPharmacy = /\b(pharmac(y|ies)|drug\s*store|drugstore|chemist|medicine\s+shop)\b/.test(lower);
+  const mentionsHospital = /\b(hospitals?|clinics?|emergency\s+room|er\b|urgent\s+care|medical\s+cent(er|re)|health\s+cent(er|re))\b/.test(lower);
+  if (!mentionsPharmacy && !mentionsHospital) return null;
+
+  const asksLocation =
+    /\b(near|nearest|closest|close\s+by|nearby|around\s+me|around\s+here|find|show|locate|where\s+(is|are|can\s+i)|map|open\s+now|in\s+[a-z]{3,})\b/.test(
+      lower,
+    );
+  if (!asksLocation) return null;
+
+  const filter: 'pharmacy' | 'hospital' | 'all' =
+    mentionsPharmacy && mentionsHospital
+      ? 'all'
+      : mentionsHospital
+        ? 'hospital'
+        : 'pharmacy';
+
+  // Extract explicit area/city name if user asked e.g. "pharmacies in East Legon" or "hospital near Kumasi"
+  let areaQuery = '';
+  const areaMatch = text.match(/\b(?:in|around|near)\s+(?!me\b|here\b|my\s+location\b|my\s+area\b)([A-Za-z][A-Za-z0-9\s,'-]{2,45})/i);
+  if (areaMatch && areaMatch[1]) {
+    areaQuery = areaMatch[1]
+      .replace(/\b(right\s+now|now|please|that\s+(is|are)|open|nearby)\b.*$/i, '')
+      .trim()
+      .replace(/[?.!,]+$/, '');
+  }
+
+  const forceRefresh = /\b(around\s+me|near\s+me|my\s+location|right\s+now|refresh|update)\b/.test(lower);
+  return { filter, areaQuery, forceRefresh };
+}
+
+function collectSourcesFromSteps(
+  steps: unknown,
+  seen: Map<string, { url: string; title: string }>,
+): void {
+  if (!Array.isArray(steps)) return;
+  for (const step of steps) {
+    if (!step || typeof step !== 'object') continue;
+    const s = step as { type?: string; content?: unknown };
+    if (s.type !== 'model_output' || !Array.isArray(s.content)) continue;
+    for (const block of s.content) {
+      if (!block || typeof block !== 'object') continue;
+      const b = block as { type?: string; annotations?: unknown };
+      if (b.type !== 'text' || !Array.isArray(b.annotations)) continue;
+      for (const ann of b.annotations) {
+        if (!ann || typeof ann !== 'object') continue;
+        const a = ann as { type?: string; url?: unknown; title?: unknown };
+        if (
+          a.type === 'url_citation' &&
+          typeof a.url === 'string' &&
+          /^https?:\/\//.test(a.url) &&
+          !seen.has(a.url)
+        ) {
+          let label = typeof a.title === 'string' && a.title.trim() ? a.title.trim() : '';
+          if (!label) {
+            try {
+              label = new URL(a.url).hostname.replace(/^www\./, '');
+            } catch {
+              label = 'Medical source';
+            }
+          }
+          seen.set(a.url, { url: a.url, title: label.slice(0, 80) });
+        }
+      }
+    }
+  }
+}
+
 app.post('/api/assistant/chat', async (req, res) => {
   if (!process.env.GEMINI_API_KEY) {
     res.status(503).json({
@@ -151,7 +291,50 @@ app.post('/api/assistant/chat', async (req, res) => {
 
   const patientName = sanitizeText(body.patientName, 80);
   const medications = sanitizeMedications(body.medications);
-  const systemInstruction = buildHealthSystemInstruction(patientName, medications, false);
+  const nearbyPlaces = sanitizeNearbyPlaces(body.nearbyPlaces);
+  const nearbyCenterLabel = sanitizeText(body.nearbyCenterLabel, 100);
+  const skipNearbyAction = body.skipNearbyAction === true;
+  const focus = sanitizeText(body.focus, 40);
+
+  const latestText = messages[messages.length - 1].text;
+  const detectedIntent = !skipNearbyAction ? detectNearbyCareIntent(latestText) : null;
+  const shouldTriggerMap =
+    detectedIntent !== null &&
+    (nearbyPlaces.length === 0 || detectedIntent.areaQuery.length > 0 || detectedIntent.forceRefresh);
+
+  if (shouldTriggerMap && detectedIntent) {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+    res.write(
+      `data: ${JSON.stringify({
+        action: 'find_nearby',
+        filter: detectedIntent.filter,
+        areaQuery: detectedIntent.areaQuery,
+      })}\n\n`,
+    );
+    res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+    res.end();
+    return;
+  }
+
+  const systemInstruction = buildHealthSystemInstruction(
+    patientName,
+    medications,
+    false,
+    nearbyPlaces,
+    nearbyCenterLabel,
+  );
+
+  const focusPrefix =
+    focus === 'first_aid'
+      ? '[Mode: First Aid — give immediate numbered first-aid steps, what NOT to do, and urgent warning signs.]\n'
+      : focus === 'research'
+        ? '[Mode: Medical Research — search trusted medical sources and summarize clearly with practical takeaways.]\n'
+        : focus === 'medicine_check'
+          ? '[Mode: Medicine Check — carefully reference my active prescriptions above and check for side effects or interactions.]\n'
+          : '';
 
   const history = messages.slice(0, -1);
   const latest = messages[messages.length - 1];
@@ -159,11 +342,51 @@ app.post('/api/assistant/chat', async (req, res) => {
     history.length > 0
       ? [
           'Recent conversation:',
-          ...history.map((t) => `${t.role === 'user' ? 'Patient' : 'Health Assistant'}: ${t.text}`),
+          ...history.map((t) => `${t.role === 'user' ? 'Patient' : 'Leticia'}: ${t.text}`),
           '',
-          `Patient's new message: ${latest.text}`,
+          `${focusPrefix}Patient's new message: ${latest.text}`,
         ].join('\n')
-      : latest.text;
+      : `${focusPrefix}${latest.text}`;
+
+  const runStream = async (useSearch: boolean) => {
+    const stream = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: promptInput,
+      system_instruction: systemInstruction,
+      ...(useSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
+      stream: true,
+      store: false,
+      generation_config: {
+        thinking_level: useSearch ? 'medium' : 'low',
+      },
+    });
+
+    const sourcesMap = new Map<string, { url: string; title: string }>();
+    let emittedText = false;
+
+    if (useSearch) {
+      res.write(`data: ${JSON.stringify({ status: 'searching' })}\n\n`);
+    }
+
+    for await (const event of stream) {
+      if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+        emittedText = true;
+        res.write(`data: ${JSON.stringify({ text: event.delta.text })}\n\n`);
+      } else if (event.event_type === 'step.stop') {
+        const stepObj = (event as { step?: unknown }).step;
+        if (stepObj) collectSourcesFromSteps([stepObj], sourcesMap);
+      } else if (event.event_type === 'interaction.completed') {
+        const interactionObj = (event as { interaction?: { steps?: unknown } }).interaction;
+        if (interactionObj?.steps) collectSourcesFromSteps(interactionObj.steps, sourcesMap);
+      }
+    }
+
+    const sources = Array.from(sourcesMap.values()).slice(0, 6);
+    if (sources.length > 0) {
+      res.write(`data: ${JSON.stringify({ sources })}\n\n`);
+    }
+    return emittedText;
+  };
 
   try {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -171,20 +394,23 @@ app.post('/api/assistant/chat', async (req, res) => {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
-    const stream = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: promptInput,
-      system_instruction: systemInstruction,
-      stream: true,
-      store: false,
-      generation_config: {
-        thinking_level: 'low',
-      },
-    });
-
-    for await (const event of stream) {
-      if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
-        res.write(`data: ${JSON.stringify({ text: event.delta.text })}\n\n`);
+    let useSearch = true;
+    try {
+      await runStream(useSearch);
+    } catch (searchErr) {
+      const msg = searchErr instanceof Error ? searchErr.message.toLowerCase() : '';
+      const isToolIssue =
+        msg.includes('google_search') ||
+        msg.includes('grounding') ||
+        msg.includes('tool') ||
+        msg.includes('unsupported') ||
+        msg.includes('invalid_argument');
+      if (useSearch && isToolIssue) {
+        console.warn('Retrying assistant chat without google_search:', searchErr);
+        useSearch = false;
+        await runStream(false);
+      } else {
+        throw searchErr;
       }
     }
 
@@ -693,7 +919,15 @@ async function startServer() {
 
         const patientName = sanitizeText(msg.patientName, 80);
         const medications = sanitizeMedications(msg.medications);
-        const systemInstruction = buildHealthSystemInstruction(patientName, medications, true);
+        const nearbyPlaces = sanitizeNearbyPlaces(msg.nearbyPlaces);
+        const nearbyCenterLabel = sanitizeText(msg.nearbyCenterLabel, 100);
+        const systemInstruction = buildHealthSystemInstruction(
+          patientName,
+          medications,
+          true,
+          nearbyPlaces,
+          nearbyCenterLabel,
+        );
 
         try {
           const session = await liveAi.live.connect({
@@ -705,6 +939,33 @@ async function startServer() {
                   prebuiltVoiceConfig: { voiceName: 'Zephyr' },
                 },
               },
+              tools: [
+                {
+                  functionDeclarations: [
+                    {
+                      name: 'find_nearby_care',
+                      description:
+                        'Activates the live Google Maps finder inside Pharmamate to locate real nearby pharmacies and/or hospitals (prompts the user for location permission if needed) and returns verified places with distance, address, open status, and phone numbers.',
+                      parameters: {
+                        type: Type.OBJECT,
+                        properties: {
+                          filter: {
+                            type: Type.STRING,
+                            enum: ['pharmacy', 'hospital', 'all'],
+                            description: 'Type of facility to find.',
+                          },
+                          areaQuery: {
+                            type: Type.STRING,
+                            description:
+                              'Optional neighborhood, city, or landmark name if the user asked about a specific area instead of around them.',
+                          },
+                        },
+                        required: ['filter'],
+                      },
+                    },
+                  ],
+                },
+              ],
               inputAudioTranscription: {},
               outputAudioTranscription: {},
               systemInstruction,
@@ -717,6 +978,19 @@ async function startServer() {
               },
               onmessage: (serverMessage: LiveServerMessage) => {
                 if (isClosed) return;
+                const calls = serverMessage.toolCall?.functionCalls;
+                if (Array.isArray(calls) && calls.length > 0) {
+                  for (const call of calls) {
+                    if (call.name === 'find_nearby_care') {
+                      sendJson({
+                        type: 'toolCall',
+                        id: call.id ?? `call_${Date.now()}`,
+                        name: call.name,
+                        args: call.args ?? {},
+                      });
+                    }
+                  }
+                }
                 const content = serverMessage.serverContent;
                 if (content?.inputTranscription?.text) {
                   sendJson({ type: 'inputTranscript', text: content.inputTranscription.text });
@@ -759,13 +1033,36 @@ async function startServer() {
           liveSession = session;
           // Send a warm opening nudge so the assistant greets the patient clearly
           session.sendRealtimeInput({
-            text: `Hello, I just started a live voice session. Please warmly greet me in one short sentence and ask how I am feeling today.`,
+            text: `Hello, I just started a live voice session. Please warmly greet me in one short friendly sentence as Leticia (pronounced luh-TEE-shuh) — you can say a gentle Akwaaba — and ask how I am feeling today.`,
           });
         } catch (err) {
           console.error('Failed to connect Gemini Live:', err);
           const { message } = extractGeminiError(err);
           sendJson({ type: 'error', message });
           cleanup();
+        }
+        return;
+      }
+
+      if (msg.type === 'toolResponse' && liveSession && !isClosed) {
+        const callId = sanitizeText(msg.id, 128);
+        const callName = sanitizeText(msg.name, 64) || 'find_nearby_care';
+        const responseObj =
+          msg.response && typeof msg.response === 'object'
+            ? (msg.response as Record<string, unknown>)
+            : { output: {} };
+        try {
+          liveSession.sendToolResponse({
+            functionResponses: [
+              {
+                id: callId,
+                name: callName,
+                response: responseObj,
+              },
+            ],
+          });
+        } catch (err) {
+          console.warn('Could not send toolResponse to Gemini Live:', err);
         }
         return;
       }

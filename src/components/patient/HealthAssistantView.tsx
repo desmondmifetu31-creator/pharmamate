@@ -1,40 +1,125 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ExternalLink,
+  MapPin,
   MessageSquareText,
   Mic,
   MicOff,
-  PhoneCall,
+  Pill,
   RotateCcw,
+  Search,
   Send,
+  ShieldPlus,
   Square,
   Stethoscope,
   Volume2,
 } from 'lucide-react';
+import { APIProvider, useMapsLibrary } from '@vis.gl/react-google-maps';
 import { type Prescription, type UserProfile } from '../../types/medication';
+import { type CareFilter, type NearbyCareContext } from '../../types/nearbyCare';
 import { FOOD_META, FREQUENCY_META } from '../../lib/schedule';
 import { canSpeak, speakText, stopSpeaking } from '../../lib/accessibility';
+import {
+  formatDistance,
+  isQuotaError,
+  lookupAreaCoordinates,
+  type PlacesLibraryLike,
+  requestUserPosition,
+  searchNearbyCarePlaces,
+  serializeNearbyPlacesForAI,
+} from '../../lib/nearbyCareService';
+import { NearbyCareMap } from './NearbyCareMap';
+import { LeticiaAvatar, type LeticiaMood } from './LeticiaAvatar';
+
+const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() ?? '';
 
 interface HealthAssistantViewProps {
   profile: UserProfile;
   prescriptions: Prescription[];
-  onCallPharmacist: (rx: Prescription | null) => void;
+}
+
+function PlacesLibrarySync({
+  onReady,
+}: {
+  onReady: (lib: PlacesLibraryLike | null) => void;
+}) {
+  const lib = useMapsLibrary('places') as unknown as PlacesLibraryLike | null;
+  useEffect(() => {
+    onReady(lib);
+  }, [lib, onReady]);
+  return null;
+}
+
+interface SourceLink {
+  url: string;
+  title: string;
 }
 
 interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  sources?: SourceLink[];
+  searching?: boolean;
 }
 
-type AssistantMode = 'chat' | 'voice';
+type AssistantMode = 'chat' | 'voice' | 'map';
+type AssistantFocus = 'symptoms' | 'first_aid' | 'medicine_check' | 'research';
 type VoiceState = 'idle' | 'connecting' | 'listening' | 'speaking';
 
-const QUICK_QUESTIONS = [
-  'I have a headache and feel feverish. What should I do right now?',
-  'I missed one of my medicine doses. What should I do?',
-  'My stomach feels upset after taking my medicine.',
-  'What warning signs mean I should go to the hospital right away?',
+const FOCUS_OPTIONS: {
+  id: AssistantFocus;
+  label: string;
+  icon: typeof Stethoscope;
+  placeholder: string;
+  prompts: string[];
+}[] = [
+  {
+    id: 'symptoms',
+    label: 'Symptoms',
+    icon: Stethoscope,
+    placeholder: 'Describe how you feel...',
+    prompts: [
+      'I have a headache and feel feverish. What should I do right now?',
+      'I have a sore throat and dry cough. How can I feel better safely?',
+      'What warning signs mean I should go to the hospital right away?',
+    ],
+  },
+  {
+    id: 'first_aid',
+    label: 'First Aid',
+    icon: ShieldPlus,
+    placeholder: 'What happened? (e.g., burn, cut, nosebleed)...',
+    prompts: [
+      'Someone just got a minor kitchen burn. Give me first-aid steps.',
+      'What is the right first aid for a sudden nosebleed?',
+      'Someone feels dizzy and faint from heat. What should I do?',
+      'How do I clean and care for a small bleeding cut at home?',
+    ],
+  },
+  {
+    id: 'medicine_check',
+    label: 'Medicines',
+    icon: Pill,
+    placeholder: 'Ask about your prescriptions or side effects...',
+    prompts: [
+      'I missed one of my medicine doses. What should I do?',
+      'My stomach feels upset after taking my medicine.',
+      'Can you explain how to take my active medicines safely?',
+    ],
+  },
+  {
+    id: 'research',
+    label: 'Research',
+    icon: Search,
+    placeholder: 'Research any health topic, symptom, or treatment...',
+    prompts: [
+      'What do WHO and NHS recommend for managing high blood pressure naturally?',
+      'What is the best home hydration plan for fever or diarrhea?',
+      'Compare common causes of persistent tiredness and when to test.',
+    ],
+  },
 ];
 
 function downsampleTo16k(samples: Float32Array, inputSampleRate: number): Float32Array {
@@ -103,12 +188,22 @@ function renderSimpleText(text: string): string {
   return text.replace(/\*\*/g, '');
 }
 
-export function HealthAssistantView({
+function HealthAssistantViewInner({
   profile,
   prescriptions,
-  onCallPharmacist,
-}: HealthAssistantViewProps) {
+  placesLibRef,
+  hasMapsProvider,
+}: HealthAssistantViewProps & {
+  placesLibRef: React.MutableRefObject<PlacesLibraryLike | null>;
+  hasMapsProvider: boolean;
+}) {
   const [mode, setMode] = useState<AssistantMode>('voice');
+  const [focus, setFocus] = useState<AssistantFocus>('symptoms');
+  const [nearbyContext, setNearbyContext] = useState<NearbyCareContext | null>(null);
+  const [activeMapFilter, setActiveMapFilter] = useState<CareFilter>('all');
+  const [mapStatusText, setMapStatusText] = useState<string | null>(null);
+  const [showInlineMapInVoice, setShowInlineMapInVoice] = useState(false);
+  const [showInlineMapInChat, setShowInlineMapInChat] = useState(false);
 
   // Chat state
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -118,14 +213,23 @@ export function HealthAssistantView({
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
+  const activeFocusOption =
+    FOCUS_OPTIONS.find((opt) => opt.id === focus) ?? FOCUS_OPTIONS[0];
+
   // Live voice state
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceTranscripts, setVoiceTranscripts] = useState<ChatMessage[]>([]);
+  const [audioLevel, setAudioLevel] = useState<number>(0);
 
   const wsRef = useRef<WebSocket | null>(null);
   const inputCtxRef = useRef<AudioContext | null>(null);
   const outputCtxRef = useRef<AudioContext | null>(null);
+  const inputAnalyserRef = useRef<AnalyserNode | null>(null);
+  const outputAnalyserRef = useRef<AnalyserNode | null>(null);
+  const levelRafRef = useRef<number | null>(null);
+  const voiceStateRef = useRef<VoiceState>('idle');
+  const ttsPulseTimerRef = useRef<number | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
@@ -133,6 +237,10 @@ export function HealthAssistantView({
   const liveActiveRef = useRef<boolean>(false);
   const sessionReadyRef = useRef<boolean>(false);
   const silentGainRef = useRef<GainNode | null>(null);
+
+  useEffect(() => {
+    voiceStateRef.current = voiceState;
+  }, [voiceState]);
 
   const medicationsPayload = useMemo(
     () =>
@@ -146,15 +254,6 @@ export function HealthAssistantView({
           withFood: FOOD_META[rx.withFood].label,
           instructions: rx.instructions,
         })),
-    [prescriptions],
-  );
-
-  const primaryRx = useMemo(
-    () =>
-      prescriptions.find((r) => r.status === 'active' && Boolean(r.pharmacistPhone)) ??
-      prescriptions.find((r) => r.status === 'active') ??
-      prescriptions[0] ??
-      null,
     [prescriptions],
   );
 
@@ -206,6 +305,14 @@ export function HealthAssistantView({
       streamRef.current = null;
     }
 
+    if (levelRafRef.current !== null) {
+      cancelAnimationFrame(levelRafRef.current);
+      levelRafRef.current = null;
+    }
+    inputAnalyserRef.current = null;
+    outputAnalyserRef.current = null;
+    setAudioLevel(0);
+
     if (inputCtxRef.current) {
       void inputCtxRef.current.close().catch(() => {});
       inputCtxRef.current = null;
@@ -221,6 +328,10 @@ export function HealthAssistantView({
 
   useEffect(() => {
     return () => {
+      if (ttsPulseTimerRef.current !== null) {
+        window.clearInterval(ttsPulseTimerRef.current);
+        ttsPulseTimerRef.current = null;
+      }
       stopVoiceSession();
       stopSpeaking();
     };
@@ -236,10 +347,12 @@ export function HealthAssistantView({
       const last = prev[prev.length - 1];
       if (last && last.role === role) {
         const updated = [...prev];
-        updated[updated.length - 1] = { ...last, text: `${last.text}${chunk}` };
+        const merged = `${last.text}${chunk}`.replace(/\bLetica\b/gi, 'Leticia');
+        updated[updated.length - 1] = { ...last, text: merged };
         return updated;
       }
-      return [...prev, { id: `${role}_${Date.now()}_${prev.length}`, role, text: chunk }];
+      const cleaned = chunk.replace(/\bLetica\b/gi, 'Leticia');
+      return [...prev, { id: `${role}_${Date.now()}_${prev.length}`, role, text: cleaned }];
     });
   }, []);
 
@@ -322,10 +435,23 @@ export function HealthAssistantView({
           type: 'init',
           patientName: profile.displayName,
           medications: medicationsPayload,
+          nearbyCenterLabel: nearbyContext?.centerLabel ?? '',
+          nearbyPlaces: serializeNearbyPlacesForAI(nearbyContext?.places ?? []),
         }),
       );
 
       const source = inputCtx.createMediaStreamSource(micStream);
+      const inputAnalyser = inputCtx.createAnalyser();
+      inputAnalyser.fftSize = 256;
+      inputAnalyser.smoothingTimeConstant = 0.65;
+      inputAnalyserRef.current = inputAnalyser;
+
+      const outputAnalyser = outputCtx.createAnalyser();
+      outputAnalyser.fftSize = 256;
+      outputAnalyser.smoothingTimeConstant = 0.52;
+      outputAnalyser.connect(outputCtx.destination);
+      outputAnalyserRef.current = outputAnalyser;
+
       const processor = inputCtx.createScriptProcessor(4096, 1, 1);
       const silentGain = inputCtx.createGain();
       silentGain.gain.value = 0;
@@ -347,9 +473,33 @@ export function HealthAssistantView({
         wsRef.current.send(JSON.stringify({ type: 'audio', audio: base64 }));
       };
 
-      source.connect(processor);
+      source.connect(inputAnalyser);
+      inputAnalyser.connect(processor);
       processor.connect(silentGain);
       silentGain.connect(inputCtx.destination);
+
+      // Drive Leticia's lip-sync & voice aura smoothly from real Web Audio amplitude
+      const sampleBuf = new Uint8Array(128);
+      const sampleLevels = () => {
+        if (!liveActiveRef.current) return;
+        const activeAnalyser =
+          voiceStateRef.current === 'speaking'
+            ? outputAnalyserRef.current
+            : inputAnalyserRef.current;
+        if (activeAnalyser) {
+          activeAnalyser.getByteTimeDomainData(sampleBuf);
+          let sumSq = 0;
+          for (let i = 0; i < sampleBuf.length; i++) {
+            const norm = (sampleBuf[i] - 128) / 128;
+            sumSq += norm * norm;
+          }
+          const rms = Math.sqrt(sumSq / sampleBuf.length);
+          const scaled = Math.min(1, Math.max(0, rms * 3.8));
+          setAudioLevel((prev) => prev * 0.45 + scaled * 0.55);
+        }
+        levelRafRef.current = requestAnimationFrame(sampleLevels);
+      };
+      levelRafRef.current = requestAnimationFrame(sampleLevels);
     };
 
     ws.onmessage = (event) => {
@@ -364,6 +514,74 @@ export function HealthAssistantView({
       if (data.type === 'ready') {
         sessionReadyRef.current = true;
         setVoiceState('listening');
+        return;
+      }
+
+      if (data.type === 'toolCall' && data.name === 'find_nearby_care') {
+        const callId = typeof data.id === 'string' ? data.id : `call_${Date.now()}`;
+        const rawArgs =
+          data.args && typeof data.args === 'object'
+            ? (data.args as { filter?: unknown; areaQuery?: unknown })
+            : {};
+        const reqFilter: CareFilter =
+          rawArgs.filter === 'hospital'
+            ? 'hospital'
+            : rawArgs.filter === 'pharmacy'
+              ? 'pharmacy'
+              : 'all';
+        const areaQuery = typeof rawArgs.areaQuery === 'string' ? rawArgs.areaQuery.trim() : '';
+
+        void (async () => {
+          const result = await executeFindNearbyCare({
+            filter: reqFilter,
+            areaQuery,
+            targetView: 'voice',
+          });
+          if (!liveActiveRef.current || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+            return;
+          }
+          if (result.ok) {
+            const top = result.context.places.slice(0, 6).map((p) => ({
+              name: p.name,
+              type: p.kind,
+              distance: formatDistance(p.distanceKm),
+              openNow: p.isOpenNow === true ? 'Open now' : p.isOpenNow === false ? 'Closed now' : 'Hours unknown',
+              address: p.address,
+              phone: p.phone || 'Not listed',
+            }));
+            wsRef.current.send(
+              JSON.stringify({
+                type: 'toolResponse',
+                id: callId,
+                name: 'find_nearby_care',
+                response: {
+                  output: {
+                    center: result.context.centerLabel,
+                    count: result.context.places.length,
+                    nearestPlaces: top,
+                    note:
+                      top.length > 0
+                        ? 'The live map is now displayed on the user screen with pins and directions. Read back the closest options warmly and clearly.'
+                        : 'No matching facilities were found within 5 km. Kindly ask if the user would like to try another neighborhood or broader search.',
+                  },
+                },
+              }),
+            );
+          } else {
+            wsRef.current.send(
+              JSON.stringify({
+                type: 'toolResponse',
+                id: callId,
+                name: 'find_nearby_care',
+                response: {
+                  output: {
+                    error: result.message,
+                  },
+                },
+              }),
+            );
+          }
+        })();
         return;
       }
 
@@ -386,7 +604,11 @@ export function HealthAssistantView({
 
           const sourceNode = ctx.createBufferSource();
           sourceNode.buffer = buffer;
-          sourceNode.connect(ctx.destination);
+          if (outputAnalyserRef.current) {
+            sourceNode.connect(outputAnalyserRef.current);
+          } else {
+            sourceNode.connect(ctx.destination);
+          }
 
           const startAt = Math.max(ctx.currentTime + 0.02, nextStartTimeRef.current);
           nextStartTimeRef.current = startAt + buffer.duration;
@@ -441,20 +663,160 @@ export function HealthAssistantView({
     };
   };
 
-  const sendChatMessage = async (rawText: string) => {
+  const executeFindNearbyCare = useCallback(
+    async (params: {
+      filter: CareFilter;
+      areaQuery?: string;
+      targetView: 'voice' | 'chat';
+    }): Promise<
+      | { ok: true; context: NearbyCareContext }
+      | { ok: false; message: string }
+    > => {
+      if (!hasMapsProvider) {
+        return {
+          ok: false,
+          message:
+            'Google Maps is not configured yet. Please add VITE_GOOGLE_MAPS_API_KEY in Settings > Secrets.',
+        };
+      }
+
+      // Wait briefly if Places library is still finishing initial load
+      let lib = placesLibRef.current;
+      if (!lib) {
+        setMapStatusText('Loading Google Maps...');
+        for (let i = 0; i < 12; i++) {
+          await new Promise((r) => setTimeout(r, 200));
+          lib = placesLibRef.current;
+          if (lib) break;
+        }
+      }
+      if (!lib) {
+        setMapStatusText(null);
+        return {
+          ok: false,
+          message: 'Google Maps is still loading. Please try again in a moment.',
+        };
+      }
+
+      setActiveMapFilter(params.filter);
+      const areaClean = (params.areaQuery ?? '').trim();
+      const targetLabel =
+        params.filter === 'hospital'
+          ? 'hospitals'
+          : params.filter === 'pharmacy'
+            ? 'pharmacies'
+            : 'pharmacies and hospitals';
+
+      let lat: number;
+      let lng: number;
+      let centerLabel: string;
+
+      if (areaClean) {
+        setMapStatusText(`Looking up ${areaClean}...`);
+        try {
+          const found = await lookupAreaCoordinates(lib, areaClean);
+          if (!found) {
+            setMapStatusText(null);
+            return {
+              ok: false,
+              message: `I could not find "${areaClean}" on Google Maps. Please try a fuller area or city name.`,
+            };
+          }
+          lat = found.lat;
+          lng = found.lng;
+          centerLabel = found.label;
+        } catch (err) {
+          setMapStatusText(null);
+          if (isQuotaError(err)) {
+            window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+            return {
+              ok: false,
+              message: 'The Google Maps search limit was reached right now. Please try again later.',
+            };
+          }
+          return {
+            ok: false,
+            message: `I could not look up "${areaClean}" right now. Please try again.`,
+          };
+        }
+      } else {
+        setMapStatusText(`Please tap Allow if asked for location to find nearby ${targetLabel}...`);
+        const pos = await requestUserPosition();
+        if (!pos.ok) {
+          setMapStatusText(null);
+          if (pos.reason === 'denied') {
+            return {
+              ok: false,
+              message:
+                'I need permission to see your location before I can find what is nearest to you. Please allow location in your browser settings, or tell me your neighborhood or city (for example, "pharmacies in East Legon").',
+            };
+          }
+          return {
+            ok: false,
+            message:
+              'I could not detect your location right now. Please tell me your neighborhood or city name and I will pull up the map for you.',
+          };
+        }
+        lat = pos.lat;
+        lng = pos.lng;
+        centerLabel = 'Your current location';
+      }
+
+      setMapStatusText(`Finding real ${targetLabel} near ${centerLabel}...`);
+      try {
+        const ctx = await searchNearbyCarePlaces(lib, {
+          lat,
+          lng,
+          filter: params.filter,
+          centerLabel,
+        });
+        setNearbyContext(ctx);
+        if (params.targetView === 'voice') setShowInlineMapInVoice(true);
+        if (params.targetView === 'chat') setShowInlineMapInChat(true);
+        setMapStatusText(null);
+        return { ok: true, context: ctx };
+      } catch (err) {
+        setMapStatusText(null);
+        if (isQuotaError(err)) {
+          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+          return {
+            ok: false,
+            message: 'The Google Maps search limit was reached right now. Please try again later.',
+          };
+        }
+        return {
+          ok: false,
+          message: 'I had trouble loading nearby locations from Google Maps right now. Please try again.',
+        };
+      }
+    },
+    [hasMapsProvider, placesLibRef],
+  );
+
+  const sendChatMessage = async (
+    rawText: string,
+    opts?: { skipNearbyAction?: boolean; overrideContext?: NearbyCareContext | null; existingHistory?: ChatMessage[]; reuseAssistantId?: string },
+  ) => {
     const clean = rawText.trim();
-    if (!clean || streaming) return;
+    if (!clean || (streaming && !opts?.skipNearbyAction)) return;
     setChatError(null);
     stopSpeaking();
     setSpeakingId(null);
 
-    const userMsg: ChatMessage = { id: `u_${Date.now()}`, role: 'user', text: clean };
-    const assistantId = `a_${Date.now()}`;
-    const nextHistory = [...messages, userMsg];
+    const activeContext = opts?.overrideContext !== undefined ? opts.overrideContext : nearbyContext;
+    const assistantId = opts?.reuseAssistantId ?? `a_${Date.now()}`;
+    const nextHistory = opts?.existingHistory ?? [
+      ...messages,
+      { id: `u_${Date.now()}`, role: 'user' as const, text: clean },
+    ];
 
-    setMessages([...nextHistory, { id: assistantId, role: 'assistant', text: '' }]);
-    setInputText('');
+    if (!opts?.reuseAssistantId) {
+      setMessages([...nextHistory, { id: assistantId, role: 'assistant', text: '' }]);
+      setInputText('');
+    }
     setStreaming(true);
+
+    let triggeredNearbyAction: { filter: CareFilter; areaQuery: string } | null = null;
 
     try {
       const response = await fetch('/api/assistant/chat', {
@@ -463,12 +825,16 @@ export function HealthAssistantView({
         body: JSON.stringify({
           patientName: profile.displayName,
           medications: medicationsPayload,
+          nearbyCenterLabel: activeContext?.centerLabel ?? '',
+          nearbyPlaces: serializeNearbyPlacesForAI(activeContext?.places ?? []),
+          skipNearbyAction: Boolean(opts?.skipNearbyAction),
+          focus,
           messages: nextHistory.map((m) => ({ role: m.role, text: m.text })),
         }),
       });
 
       if (!response.ok) {
-        let errorMsg = 'Unable to reach the Health Assistant right now.';
+        let errorMsg = 'Unable to reach Leticia right now.';
         try {
           const json = (await response.json()) as { error?: string };
           if (json.error) errorMsg = json.error;
@@ -500,29 +866,113 @@ export function HealthAssistantView({
           if (!line.startsWith('data:')) continue;
           const payloadStr = line.slice(5).trim();
           if (!payloadStr) continue;
-          let payload: { text?: string; error?: string; done?: boolean };
+          let payload: {
+            text?: string;
+            error?: string;
+            done?: boolean;
+            status?: string;
+            sources?: SourceLink[];
+            action?: string;
+            filter?: string;
+            areaQuery?: string;
+          };
           try {
-            payload = JSON.parse(payloadStr) as { text?: string; error?: string; done?: boolean };
+            payload = JSON.parse(payloadStr) as typeof payload;
           } catch {
+            continue;
+          }
+          if (payload.action === 'find_nearby') {
+            triggeredNearbyAction = {
+              filter:
+                payload.filter === 'hospital'
+                  ? 'hospital'
+                  : payload.filter === 'pharmacy'
+                    ? 'pharmacy'
+                    : 'all',
+              areaQuery: typeof payload.areaQuery === 'string' ? payload.areaQuery : '',
+            };
             continue;
           }
           if (payload.error) {
             setChatError(payload.error);
           }
+          if (payload.status === 'searching') {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, searching: true } : m)),
+            );
+          }
           if (payload.text) {
             setMessages((prev) =>
               prev.map((m) =>
-                m.id === assistantId ? { ...m, text: `${m.text}${payload.text}` } : m,
+                m.id === assistantId
+                  ? { ...m, searching: false, text: `${m.text}${payload.text}` }
+                  : m,
               ),
             );
           }
+          if (Array.isArray(payload.sources) && payload.sources.length > 0) {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, sources: payload.sources } : m)),
+            );
+          }
+        }
+      }
+
+      if (triggeredNearbyAction) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  searching: true,
+                  text: triggeredNearbyAction?.areaQuery
+                    ? `Pulling up the live map for ${triggeredNearbyAction.areaQuery}...`
+                    : 'Checking your location — please tap Allow if your browser asks...',
+                }
+              : m,
+          ),
+        );
+        const mapResult = await executeFindNearbyCare({
+          filter: triggeredNearbyAction.filter,
+          areaQuery: triggeredNearbyAction.areaQuery,
+          targetView: 'chat',
+        });
+
+        if (mapResult.ok) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, searching: false, text: '' } : m,
+            ),
+          );
+          await sendChatMessage(clean, {
+            skipNearbyAction: true,
+            overrideContext: mapResult.context,
+            existingHistory: nextHistory,
+            reuseAssistantId: assistantId,
+          });
+          return;
+        } else {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? { ...m, searching: false, text: mapResult.message }
+                : m,
+            ),
+          );
         }
       }
     } catch {
       setMessages((prev) => prev.filter((m) => m.id !== assistantId || m.text.length > 0));
       setChatError('Connection failed. Please try again or call your pharmacist.');
     } finally {
-      setStreaming(false);
+      if (!triggeredNearbyAction) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === assistantId ? { ...m, searching: false } : m)),
+        );
+        setStreaming(false);
+      } else {
+        setStreaming(false);
+      }
     }
   };
 
@@ -531,45 +981,73 @@ export function HealthAssistantView({
     void sendChatMessage(inputText);
   };
 
+  const stopTtsPulse = useCallback(() => {
+    if (ttsPulseTimerRef.current !== null) {
+      window.clearInterval(ttsPulseTimerRef.current);
+      ttsPulseTimerRef.current = null;
+    }
+    setAudioLevel(0);
+  }, []);
+
   const handleToggleSpeak = (msg: ChatMessage) => {
     if (speakingId === msg.id) {
       stopSpeaking();
+      stopTtsPulse();
       setSpeakingId(null);
       return;
     }
+    stopTtsPulse();
     setSpeakingId(msg.id);
-    speakText(renderSimpleText(msg.text));
+    const startCadence = () => {
+      if (ttsPulseTimerRef.current !== null) return;
+      ttsPulseTimerRef.current = window.setInterval(() => {
+        setAudioLevel(0.22 + Math.random() * 0.58);
+      }, 115);
+    };
+    speakText(renderSimpleText(msg.text), {
+      onStart: startCadence,
+      onBoundary: () => setAudioLevel(0.55 + Math.random() * 0.4),
+      onEnd: () => {
+        stopTtsPulse();
+        setSpeakingId(null);
+      },
+    });
   };
 
   const handleModeSwitch = (nextMode: AssistantMode) => {
     if (nextMode === mode) return;
     if (mode === 'voice') stopVoiceSession();
     stopSpeaking();
+    stopTtsPulse();
     setSpeakingId(null);
     setMode(nextMode);
   };
 
+  const voiceMood: LeticiaMood =
+    voiceState === 'speaking'
+      ? 'speaking'
+      : voiceState === 'listening'
+        ? 'listening'
+        : voiceState === 'connecting'
+          ? 'connecting'
+          : 'idle';
+
+  const chatMood: LeticiaMood = speakingId
+    ? 'speaking'
+    : streaming
+      ? 'thinking'
+      : 'idle';
+
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0F172A]">
-            Health Assistant
-          </h1>
-          <p className="text-sm sm:text-base text-[#475569] mt-0.5">
-            Calm, plain-language guidance for how you feel and your medicines.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => onCallPharmacist(primaryRx)}
-          className="h-12 px-5 inline-flex items-center justify-center gap-2 rounded-2xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold transition-colors whitespace-nowrap self-start sm:self-auto cursor-pointer"
-        >
-          <PhoneCall className="w-4 h-4" />
-          <span>Call Pharmacist</span>
-        </button>
+      <div>
+        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0F172A]">
+          Ask Leticia
+        </h1>
+        <p className="text-sm sm:text-base text-[#475569] mt-0.5">
+          First aid, live health research, nearby pharmacies &amp; hospitals, and medication advice.
+        </p>
       </div>
 
       {/* Clear Safety Disclaimer */}
@@ -589,65 +1067,78 @@ export function HealthAssistantView({
         </p>
       </div>
 
-      {/* Simple Mode Switcher: Talk Live vs Type / Read */}
-      <div className="grid grid-cols-2 gap-2 p-1.5 bg-white border-2 border-[#E2E8F0] rounded-2xl">
+      {/* Simple Mode Switcher: Talk Live vs Type / Read vs Nearby Map */}
+      <div className="grid grid-cols-3 gap-1.5 sm:gap-2 p-1.5 bg-white border-2 border-[#E2E8F0] rounded-2xl">
         <button
           type="button"
           onClick={() => handleModeSwitch('voice')}
-          className={`h-13 inline-flex items-center justify-center gap-2 rounded-xl text-base font-semibold transition-colors cursor-pointer ${
+          className={`h-12 sm:h-13 inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl text-xs sm:text-base font-semibold transition-colors cursor-pointer ${
             mode === 'voice'
               ? 'bg-[#DCFCE7] text-[#15803D]'
               : 'text-[#475569] hover:bg-[#F8FAFC]'
           }`}
         >
-          <Mic className="w-5 h-5" />
-          <span>Talk Live</span>
+          <Mic className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+          <span className="truncate">Talk Live</span>
         </button>
 
         <button
           type="button"
           onClick={() => handleModeSwitch('chat')}
-          className={`h-13 inline-flex items-center justify-center gap-2 rounded-xl text-base font-semibold transition-colors cursor-pointer ${
+          className={`h-12 sm:h-13 inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl text-xs sm:text-base font-semibold transition-colors cursor-pointer ${
             mode === 'chat'
               ? 'bg-[#F0FDFA] text-[#0F766E]'
               : 'text-[#475569] hover:bg-[#F8FAFC]'
           }`}
         >
-          <MessageSquareText className="w-5 h-5" />
-          <span>Type / Read</span>
+          <MessageSquareText className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+          <span className="truncate">Type / Read</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleModeSwitch('map')}
+          className={`h-12 sm:h-13 inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl text-xs sm:text-base font-semibold transition-colors cursor-pointer ${
+            mode === 'map'
+              ? 'bg-[#E0F2FE] text-[#0369A1]'
+              : 'text-[#475569] hover:bg-[#F8FAFC]'
+          }`}
+        >
+          <MapPin className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+          <span className="truncate">Nearby Map</span>
         </button>
       </div>
+
+      {/* Nearby Pharmacies & Hospitals Google Map Mode */}
+      {mode === 'map' && (
+        <NearbyCareMap
+          useSharedProvider={hasMapsProvider}
+          initialContext={nearbyContext}
+          initialFilter={activeMapFilter}
+          onContextUpdated={setNearbyContext}
+          onAskLeticiaAboutPlaces={() => {
+            handleModeSwitch('chat');
+            setShowInlineMapInChat(true);
+            void sendChatMessage(
+              'Which nearby pharmacies and hospitals from my map are closest and open right now? Please share the best options with addresses and phone numbers.',
+              { skipNearbyAction: true },
+            );
+          }}
+        />
+      )}
 
       {/* Live Voice Companion Mode */}
       {mode === 'voice' && (
         <section className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl p-4 sm:p-8 space-y-5 sm:space-y-6">
           <div className="flex flex-col items-center text-center space-y-4 sm:space-y-5">
-            <div
-              className={`w-24 h-24 sm:w-36 sm:h-36 rounded-full flex items-center justify-center transition-all duration-300 border-4 ${
-                voiceState === 'speaking'
-                  ? 'bg-[#CCFBF1] border-[#0F766E] text-[#0F766E] scale-105'
-                  : voiceState === 'listening'
-                    ? 'bg-[#DCFCE7] border-[#15803D] text-[#15803D]'
-                    : voiceState === 'connecting'
-                      ? 'bg-[#FEF3C7] border-[#D97706] text-[#B45309]'
-                      : 'bg-[#F2F7F5] border-[#CBD5E1] text-[#334155]'
-              }`}
-            >
-              {voiceState === 'speaking' ? (
-                <Volume2 className="w-10 h-10 sm:w-16 sm:h-16" />
-              ) : voiceState === 'listening' ? (
-                <Mic className="w-10 h-10 sm:w-16 sm:h-16" />
-              ) : (
-                <Stethoscope className="w-10 h-10 sm:w-16 sm:h-16" />
-              )}
-            </div>
+            <LeticiaAvatar mood={voiceMood} level={audioLevel} size="lg" />
 
             <div className="space-y-1">
               <h2 className="font-display text-2xl font-bold text-[#0F172A]">
-                {voiceState === 'idle' && 'Speak with your Health Assistant'}
-                {voiceState === 'connecting' && 'Connecting voice...'}
-                {voiceState === 'listening' && 'Listening to you...'}
-                {voiceState === 'speaking' && 'Assistant is speaking'}
+                {voiceState === 'idle' && 'Akwaaba — talk with Leticia'}
+                {voiceState === 'connecting' && 'Connecting with Leticia...'}
+                {voiceState === 'listening' && 'Leticia is listening...'}
+                {voiceState === 'speaking' && 'Leticia is speaking'}
               </h2>
               <p className="text-base text-[#475569] max-w-md mx-auto">
                 {voiceState === 'idle'
@@ -686,6 +1177,25 @@ export function HealthAssistantView({
             </div>
           )}
 
+          {mapStatusText && (
+            <div className="bg-[#E0F2FE] border border-[#7DD3FC] rounded-2xl px-4 py-3 text-sm font-medium text-[#0369A1] text-center">
+              {mapStatusText}
+            </div>
+          )}
+
+          {showInlineMapInVoice && nearbyContext && (
+            <div className="pt-4 border-t-2 border-[#E2E8F0]">
+              <NearbyCareMap
+                embedded
+                useSharedProvider={hasMapsProvider}
+                initialContext={nearbyContext}
+                initialFilter={activeMapFilter}
+                onContextUpdated={setNearbyContext}
+                onExpandMap={() => handleModeSwitch('map')}
+              />
+            </div>
+          )}
+
           {voiceTranscripts.length > 0 && (
             <div className="pt-5 border-t-2 border-[#E2E8F0] space-y-3 max-h-72 overflow-y-auto">
               <p className="text-xs font-semibold text-[#64748B] uppercase tracking-wide">
@@ -701,7 +1211,7 @@ export function HealthAssistantView({
                   }`}
                 >
                   <p className="text-xs font-bold mb-0.5 text-[#475569]">
-                    {item.role === 'user' ? 'You' : 'Health Assistant'}
+                    {item.role === 'user' ? 'You' : 'Leticia'}
                   </p>
                   <p>{item.text}</p>
                 </div>
@@ -715,36 +1225,83 @@ export function HealthAssistantView({
       {/* Streaming Text Chat Mode */}
       {mode === 'chat' && (
         <section className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl overflow-hidden flex flex-col min-h-[360px] sm:min-h-[420px]">
-          <div className="px-4 sm:px-6 py-3 sm:py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
-            <p className="text-sm font-semibold text-[#334155]">
-              Aware of {medicationsPayload.length} active{' '}
-              {medicationsPayload.length === 1 ? 'medicine' : 'medicines'}
-            </p>
-            {messages.length > 0 && (
+          <div className="px-3.5 sm:px-5 py-3 border-b border-[#E2E8F0] space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <LeticiaAvatar mood={chatMood} level={audioLevel} size="sm" />
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-[#0F172A] leading-tight">Leticia</p>
+                  <p className="text-xs text-[#475569] truncate">
+                    {medicationsPayload.length} active{' '}
+                    {medicationsPayload.length === 1 ? 'medicine' : 'medicines'} · Live medical search
+                    {nearbyContext && nearbyContext.places.length > 0
+                      ? ` · ${nearbyContext.places.length} nearby`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopSpeaking();
+                    setSpeakingId(null);
+                    setMessages([]);
+                    setChatError(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#0F766E] hover:underline cursor-pointer shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>New Chat</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {FOCUS_OPTIONS.map((opt) => {
+                const Icon = opt.icon;
+                const active = focus === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setFocus(opt.id)}
+                    className={`h-9 px-3 inline-flex items-center gap-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
+                      active
+                        ? 'bg-[#0F766E] text-white'
+                        : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
               <button
                 type="button"
-                onClick={() => {
-                  stopSpeaking();
-                  setSpeakingId(null);
-                  setMessages([]);
-                  setChatError(null);
-                }}
-                className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                onClick={() => handleModeSwitch('map')}
+                className="h-9 px-3 inline-flex items-center gap-1.5 rounded-full text-xs font-semibold whitespace-nowrap bg-[#E0F2FE] text-[#0369A1] hover:bg-[#BAE6FD] transition-colors cursor-pointer shrink-0"
               >
-                <RotateCcw className="w-4 h-4" />
-                <span>New Chat</span>
+                <MapPin className="w-3.5 h-3.5" />
+                <span>{nearbyContext ? 'Show Map' : 'Find Nearby'}</span>
               </button>
-            )}
+            </div>
           </div>
 
           <div className="flex-1 p-3.5 sm:p-6 space-y-3.5 sm:space-y-4 overflow-y-auto max-h-[52dvh] sm:max-h-[480px]">
             {messages.length === 0 ? (
               <div className="space-y-3.5 sm:space-y-4">
                 <p className="text-base sm:text-lg font-bold text-[#0F172A]">
-                  How are you feeling today? Tap a question or type below.
+                  {focus === 'first_aid'
+                    ? 'Tell Leticia what happened for step-by-step first aid.'
+                    : focus === 'research'
+                      ? 'Ask Leticia to research a health topic from trusted sources.'
+                      : focus === 'medicine_check'
+                        ? 'Ask about your active prescriptions, timing, or side effects.'
+                        : 'How are you feeling today? Tap a question or type below.'}
                 </p>
                 <div className="grid grid-cols-1 gap-2.5">
-                  {QUICK_QUESTIONS.map((q) => (
+                  {activeFocusOption.prompts.map((q) => (
                     <button
                       key={q}
                       type="button"
@@ -767,28 +1324,90 @@ export function HealthAssistantView({
                       : 'bg-[#F8FAFC] border-2 border-[#E2E8F0] text-[#0F172A] mr-1 sm:mr-8'
                   }`}
                 >
-                  <p className="text-xs font-bold uppercase tracking-wide text-[#475569]">
-                    {msg.role === 'user' ? 'You' : 'Health Assistant'}
-                  </p>
+                  <div className="flex items-center gap-2">
+                    {msg.role === 'assistant' && (
+                      <LeticiaAvatar
+                        mood={speakingId === msg.id ? 'speaking' : msg.searching ? 'thinking' : 'idle'}
+                        level={speakingId === msg.id ? audioLevel : 0}
+                        size="xs"
+                      />
+                    )}
+                    <p className="text-xs font-bold uppercase tracking-wide text-[#475569]">
+                      {msg.role === 'user' ? 'You' : 'Leticia'}
+                    </p>
+                  </div>
                   <p className="text-base sm:text-lg leading-relaxed whitespace-pre-wrap">
-                    {msg.text ? renderSimpleText(msg.text) : streaming ? 'Thinking...' : ''}
+                    {msg.text
+                      ? renderSimpleText(msg.text)
+                      : msg.searching
+                        ? 'Searching trusted medical sources...'
+                        : streaming
+                          ? 'Thinking...'
+                          : ''}
                   </p>
-                  {msg.role === 'assistant' && msg.text && canSpeak() && (
-                    <button
-                      type="button"
-                      onClick={() => handleToggleSpeak(msg)}
-                      className="pt-1 inline-flex items-center gap-1.5 text-sm font-semibold text-[#0F766E] hover:underline cursor-pointer"
-                    >
-                      {speakingId === msg.id ? (
-                        <Square className="w-4 h-4" />
-                      ) : (
-                        <Volume2 className="w-4 h-4" />
+                  {msg.role === 'assistant' && msg.sources && msg.sources.length > 0 && (
+                    <div className="pt-2 border-t border-[#E2E8F0] space-y-1.5">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+                        Sources
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {msg.sources.map((src) => (
+                          <a
+                            key={src.url}
+                            href={src.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-[#CBD5E1] hover:border-[#0F766E] text-xs font-medium text-[#0F766E] transition-colors"
+                          >
+                            <span className="truncate max-w-[180px]">{src.title}</span>
+                            <ExternalLink className="w-3 h-3 shrink-0" />
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {msg.role === 'assistant' && msg.text && (
+                    <div className="pt-1 flex flex-wrap items-center gap-3">
+                      {canSpeak() && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSpeak(msg)}
+                          className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                        >
+                          {speakingId === msg.id ? (
+                            <Square className="w-4 h-4" />
+                          ) : (
+                            <Volume2 className="w-4 h-4" />
+                          )}
+                          <span>{speakingId === msg.id ? 'Stop reading' : 'Read Aloud'}</span>
+                        </button>
                       )}
-                      <span>{speakingId === msg.id ? 'Stop reading' : 'Read Aloud'}</span>
-                    </button>
+                      {/\b(pharmac|hospital|clinic|nearby map)\b/i.test(msg.text) && (
+                        <button
+                          type="button"
+                          onClick={() => handleModeSwitch('map')}
+                          className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#0369A1] hover:underline cursor-pointer"
+                        >
+                          <MapPin className="w-4 h-4" />
+                          <span>Open Nearby Map</span>
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               ))
+            )}
+            {showInlineMapInChat && nearbyContext && (
+              <div className="pt-2">
+                <NearbyCareMap
+                  embedded
+                  useSharedProvider={hasMapsProvider}
+                  initialContext={nearbyContext}
+                  initialFilter={activeMapFilter}
+                  onContextUpdated={setNearbyContext}
+                  onExpandMap={() => handleModeSwitch('map')}
+                />
+              </div>
             )}
             <div ref={chatEndRef} />
           </div>
@@ -812,8 +1431,8 @@ export function HealthAssistantView({
               onChange={(e) => setInputText(e.target.value)}
               disabled={streaming}
               maxLength={1200}
-              placeholder="Describe how you feel..."
-              aria-label="Ask the Health Assistant"
+              placeholder={activeFocusOption.placeholder}
+              aria-label="Ask Leticia"
               className="flex-1 min-w-0 h-12 sm:h-14 rounded-2xl border-2 border-[#CBD5E1] bg-white px-3.5 sm:px-4 text-base text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none"
             />
             <button
@@ -829,5 +1448,33 @@ export function HealthAssistantView({
         </section>
       )}
     </div>
+  );
+}
+
+export function HealthAssistantView(props: HealthAssistantViewProps) {
+  const placesLibRef = useRef<PlacesLibraryLike | null>(null);
+  const handlePlacesReady = useCallback((lib: PlacesLibraryLike | null) => {
+    placesLibRef.current = lib;
+  }, []);
+
+  if (!MAPS_API_KEY) {
+    return (
+      <HealthAssistantViewInner
+        {...props}
+        placesLibRef={placesLibRef}
+        hasMapsProvider={false}
+      />
+    );
+  }
+
+  return (
+    <APIProvider apiKey={MAPS_API_KEY} libraries={['places', 'marker']} language="en">
+      <PlacesLibrarySync onReady={handlePlacesReady} />
+      <HealthAssistantViewInner
+        {...props}
+        placesLibRef={placesLibRef}
+        hasMapsProvider={true}
+      />
+    </APIProvider>
   );
 }
