@@ -205,9 +205,10 @@ app.use(express.json({ limit: '256kb' }));
 // Free OpenStreetMap geocoding & Overpass nearby care proxy (zero API key, zero billing)
 const OSM_USER_AGENT = 'PharmamateHealthApp/1.0 (+https://pharmamate-yon4.onrender.com)';
 const OVERPASS_ENDPOINTS = [
+  'https://lz4.overpass-api.de/api/interpreter',
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
-  'https://lz4.overpass-api.de/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
 ];
 
 interface CachedEntry<T> {
@@ -216,6 +217,7 @@ interface CachedEntry<T> {
 }
 const nearbyPlacesCache = new Map<string, CachedEntry<unknown[]>>();
 const geocodeCache = new Map<string, CachedEntry<{ lat: number; lng: number; label: string } | null>>();
+let googleSearchCooldownUntil = 0;
 
 function serverHaversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const toRad = (deg: number) => (deg * Math.PI) / 180;
@@ -304,6 +306,300 @@ app.get('/api/nearby/geocode', async (req, res) => {
   }
 });
 
+interface NormalizedCarePlace {
+  id: string;
+  name: string;
+  kind: 'pharmacy' | 'hospital';
+  address: string;
+  lat: number;
+  lng: number;
+  distanceKm: number;
+  rating: null;
+  userRatingCount: null;
+  isOpenNow: boolean | null;
+  openingHours: string;
+  phone: string;
+  googleMapsUri: string;
+  directionsUri: string;
+}
+
+function buildCarePlace(params: {
+  id: string;
+  name: string;
+  kind: 'pharmacy' | 'hospital';
+  address: string;
+  pLat: number;
+  pLng: number;
+  userLat: number;
+  userLng: number;
+  openingHours?: string;
+  phone?: string;
+}): NormalizedCarePlace {
+  const openingHours = (params.openingHours || '').trim();
+  const phone = (params.phone || '').trim();
+  return {
+    id: params.id,
+    name: params.name.trim(),
+    kind: params.kind,
+    address: params.address.trim(),
+    lat: params.pLat,
+    lng: params.pLng,
+    distanceKm: serverHaversineKm(params.userLat, params.userLng, params.pLat, params.pLng),
+    rating: null,
+    userRatingCount: null,
+    isOpenNow: parseOsmIsOpen(openingHours),
+    openingHours,
+    phone,
+    googleMapsUri: `https://www.openstreetmap.org/?mlat=${params.pLat}&mlon=${params.pLng}#map=17/${params.pLat}/${params.pLng}`,
+    directionsUri: `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${params.pLat},${params.pLng}`)}`,
+  };
+}
+
+function dedupeAndSortPlaces(list: NormalizedCarePlace[], max = 25): NormalizedCarePlace[] {
+  const seen = new Set<string>();
+  return list
+    .sort((a, b) => a.distanceKm - b.distanceKm)
+    .filter((p) => {
+      const key = `${p.kind}:${p.name.toLowerCase()}:${p.lat.toFixed(3)}:${p.lng.toFixed(3)}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, max);
+}
+
+async function fetchFromOverpass(
+  lat: number,
+  lng: number,
+  filter: 'pharmacy' | 'hospital' | 'all',
+  radius: number,
+): Promise<NormalizedCarePlace[]> {
+  const selectors: string[] = [];
+  if (filter === 'all' || filter === 'pharmacy') {
+    selectors.push(
+      `node["amenity"="pharmacy"](around:${radius},${lat},${lng});`,
+      `way["amenity"="pharmacy"](around:${radius},${lat},${lng});`,
+    );
+  }
+  if (filter === 'all' || filter === 'hospital') {
+    selectors.push(
+      `node["amenity"="hospital"](around:${radius},${lat},${lng});`,
+      `way["amenity"="hospital"](around:${radius},${lat},${lng});`,
+      `node["amenity"="clinic"](around:${radius},${lat},${lng});`,
+      `way["amenity"="clinic"](around:${radius},${lat},${lng});`,
+      `node["amenity"="doctors"](around:${radius},${lat},${lng});`,
+    );
+  }
+  const overpassQuery = `[out:json][timeout:10];(\n${selectors.join('\n')}\n);out center 80;`;
+
+  interface OverpassElement {
+    type?: string;
+    id?: number;
+    lat?: number;
+    lon?: number;
+    center?: { lat?: number; lon?: number };
+    tags?: Record<string, string | undefined>;
+  }
+
+  // Race all mirrors in parallel so one overloaded mirror never stalls the user
+  const elements = await Promise.any(
+    OVERPASS_ENDPOINTS.map(async (endpoint) => {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'User-Agent': OSM_USER_AGENT,
+        },
+        body: `data=${encodeURIComponent(overpassQuery)}`,
+        signal: AbortSignal.timeout(7500),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const json = (await response.json()) as { elements?: OverpassElement[] };
+      if (!Array.isArray(json.elements)) throw new Error('Invalid Overpass JSON');
+      return json.elements;
+    }),
+  );
+
+  const mapped: NormalizedCarePlace[] = [];
+  for (const el of elements) {
+    const tags = el.tags ?? {};
+    const pLat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
+    const pLng = typeof el.lon === 'number' ? el.lon : el.center?.lon;
+    if (typeof pLat !== 'number' || typeof pLng !== 'number') continue;
+
+    const amenity = (tags.amenity || '').toLowerCase();
+    const healthcare = (tags.healthcare || '').toLowerCase();
+    const kind: 'pharmacy' | 'hospital' =
+      amenity === 'pharmacy' || healthcare === 'pharmacy' ? 'pharmacy' : 'hospital';
+    if (filter !== 'all' && kind !== filter) continue;
+
+    const rawName = (tags.name || tags['name:en'] || '').trim();
+    if (!rawName) continue;
+
+    mapped.push(
+      buildCarePlace({
+        id: `${el.type || 'node'}-${el.id ?? `${pLat}-${pLng}`}`,
+        name: rawName,
+        kind,
+        address: formatOsmAddress(tags),
+        pLat,
+        pLng,
+        userLat: lat,
+        userLng: lng,
+        openingHours: tags.opening_hours,
+        phone: tags.phone || tags['contact:phone'] || tags['contact:mobile'],
+      }),
+    );
+  }
+  return dedupeAndSortPlaces(mapped);
+}
+
+async function fetchFromNominatim(
+  lat: number,
+  lng: number,
+  filter: 'pharmacy' | 'hospital' | 'all',
+  radius: number,
+): Promise<NormalizedCarePlace[]> {
+  const deltaLat = Math.max(0.03, radius / 111000);
+  const deltaLng = Math.max(0.03, radius / (111000 * Math.max(0.25, Math.cos((lat * Math.PI) / 180))));
+  const viewbox = `${(lng - deltaLng).toFixed(5)},${(lat + deltaLat).toFixed(5)},${(lng + deltaLng).toFixed(5)},${(lat - deltaLat).toFixed(5)}`;
+
+  const terms: Array<{ q: string; kind: 'pharmacy' | 'hospital' }> = [];
+  if (filter === 'all' || filter === 'pharmacy') terms.push({ q: 'pharmacy', kind: 'pharmacy' });
+  if (filter === 'all' || filter === 'hospital') {
+    terms.push({ q: 'hospital', kind: 'hospital' });
+    terms.push({ q: 'clinic', kind: 'hospital' });
+  }
+
+  const allowedTypes = new Set(['pharmacy', 'hospital', 'clinic', 'doctors']);
+  const results: NormalizedCarePlace[] = [];
+
+  for (const term of terms) {
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(term.q)}&bounded=1&viewbox=${encodeURIComponent(viewbox)}&limit=20&addressdetails=1`;
+      const response = await fetch(url, {
+        headers: {
+          'User-Agent': OSM_USER_AGENT,
+          'Accept-Language': 'en',
+        },
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!response.ok) continue;
+      const rows = (await response.json()) as Array<{
+        osm_type?: string;
+        osm_id?: number;
+        lat?: string;
+        lon?: string;
+        name?: string;
+        display_name?: string;
+        class?: string;
+        type?: string;
+      }>;
+      for (const row of rows) {
+        const cls = (row.class || '').toLowerCase();
+        const type = (row.type || '').toLowerCase();
+        if ((cls !== 'amenity' && cls !== 'healthcare') || !allowedTypes.has(type)) continue;
+        const pLat = Number(row.lat);
+        const pLng = Number(row.lon);
+        if (!Number.isFinite(pLat) || !Number.isFinite(pLng)) continue;
+        const name = (row.name || row.display_name?.split(',')[0] || '').trim();
+        if (!name || name.toLowerCase() === term.q) continue;
+        const kind: 'pharmacy' | 'hospital' = type === 'pharmacy' ? 'pharmacy' : 'hospital';
+        if (filter !== 'all' && kind !== filter) continue;
+
+        const addrParts = (row.display_name || '').split(',').slice(1, 4).map((s) => s.trim()).filter(Boolean);
+        results.push(
+          buildCarePlace({
+            id: `nom-${row.osm_type || 'n'}-${row.osm_id ?? `${pLat}-${pLng}`}`,
+            name,
+            kind,
+            address: addrParts.join(', '),
+            pLat,
+            pLng,
+            userLat: lat,
+            userLng: lng,
+          }),
+        );
+      }
+    } catch {
+      // Continue to next term
+    }
+  }
+  return dedupeAndSortPlaces(results);
+}
+
+async function fetchFromPhoton(
+  lat: number,
+  lng: number,
+  filter: 'pharmacy' | 'hospital' | 'all',
+  radius: number,
+): Promise<NormalizedCarePlace[]> {
+  const queries: Array<{ q: string; tag: string; kind: 'pharmacy' | 'hospital' }> = [];
+  if (filter === 'all' || filter === 'pharmacy') {
+    queries.push({ q: 'pharmacy', tag: 'amenity:pharmacy', kind: 'pharmacy' });
+  }
+  if (filter === 'all' || filter === 'hospital') {
+    queries.push({ q: 'hospital', tag: 'amenity:hospital', kind: 'hospital' });
+    queries.push({ q: 'clinic', tag: 'amenity:clinic', kind: 'hospital' });
+  }
+
+  const maxKm = Math.max(8, radius / 1000);
+  const results: NormalizedCarePlace[] = [];
+
+  await Promise.all(
+    queries.map(async (item) => {
+      try {
+        const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(item.q)}&lat=${lat}&lon=${lng}&osm_tag=${encodeURIComponent(item.tag)}&limit=15`;
+        const response = await fetch(url, {
+          headers: { 'User-Agent': OSM_USER_AGENT },
+          signal: AbortSignal.timeout(6500),
+        });
+        if (!response.ok) return;
+        const json = (await response.json()) as {
+          features?: Array<{
+            geometry?: { coordinates?: [number, number] };
+            properties?: {
+              osm_id?: number;
+              osm_type?: string;
+              name?: string;
+              street?: string;
+              district?: string;
+              city?: string;
+            };
+          }>;
+        };
+        for (const feat of json.features ?? []) {
+          const coords = feat.geometry?.coordinates;
+          const props = feat.properties;
+          if (!coords || !props?.name) continue;
+          const pLng = Number(coords[0]);
+          const pLat = Number(coords[1]);
+          if (!Number.isFinite(pLat) || !Number.isFinite(pLng)) continue;
+          const dist = serverHaversineKm(lat, lng, pLat, pLng);
+          if (dist > maxKm) continue;
+          const address = [props.street, props.district, props.city].filter(Boolean).join(', ');
+          results.push(
+            buildCarePlace({
+              id: `ph-${props.osm_type || 'n'}-${props.osm_id ?? `${pLat}-${pLng}`}`,
+              name: props.name,
+              kind: item.kind,
+              address,
+              pLat,
+              pLng,
+              userLat: lat,
+              userLng: lng,
+            }),
+          );
+        }
+      } catch {
+        // Ignore single Photon failure
+      }
+    }),
+  );
+
+  return dedupeAndSortPlaces(results);
+}
+
 app.get('/api/nearby/places', async (req, res) => {
   const lat = Number(req.query.lat);
   const lng = Number(req.query.lng);
@@ -325,117 +621,34 @@ app.get('/api/nearby/places', async (req, res) => {
     return;
   }
 
-  const selectors: string[] = [];
-  if (filter === 'all' || filter === 'pharmacy') {
-    selectors.push(
-      `nwr["amenity"="pharmacy"](around:${radius},${lat},${lng});`,
-      `nwr["healthcare"="pharmacy"](around:${radius},${lat},${lng});`,
-    );
-  }
-  if (filter === 'all' || filter === 'hospital') {
-    selectors.push(
-      `nwr["amenity"="hospital"](around:${radius},${lat},${lng});`,
-      `nwr["amenity"="clinic"](around:${radius},${lat},${lng});`,
-      `nwr["amenity"="doctors"](around:${radius},${lat},${lng});`,
-      `nwr["healthcare"="hospital"](around:${radius},${lat},${lng});`,
-      `nwr["healthcare"="clinic"](around:${radius},${lat},${lng});`,
-    );
+  let places: NormalizedCarePlace[] = [];
+  try {
+    places = await fetchFromOverpass(lat, lng, filter, radius);
+  } catch {
+    // All Overpass mirrors were busy; seamlessly fall through to Nominatim & Photon
   }
 
-  const overpassQuery = `[out:json][timeout:18];(\n${selectors.join('\n')}\n);out center 80;`;
-
-  interface OverpassElement {
-    type?: string;
-    id?: number;
-    lat?: number;
-    lon?: number;
-    center?: { lat?: number; lon?: number };
-    tags?: Record<string, string | undefined>;
+  if (places.length === 0) {
+    const [nomResults, photonResults] = await Promise.all([
+      fetchFromNominatim(lat, lng, filter, radius),
+      fetchFromPhoton(lat, lng, filter, radius),
+    ]);
+    places = dedupeAndSortPlaces([...nomResults, ...photonResults]);
   }
 
-  let elements: OverpassElement[] | null = null;
-
-  for (const endpoint of OVERPASS_ENDPOINTS) {
-    try {
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          'User-Agent': OSM_USER_AGENT,
-        },
-        body: `data=${encodeURIComponent(overpassQuery)}`,
-        signal: AbortSignal.timeout(14000),
-      });
-      if (!response.ok) continue;
-      const json = (await response.json()) as { elements?: OverpassElement[] };
-      if (Array.isArray(json.elements)) {
-        elements = json.elements;
-        break;
-      }
-    } catch {
-      // Try next Overpass mirror
-    }
-  }
-
-  if (!elements) {
-    res.status(502).json({
-      error: 'The free OpenStreetMap care directory is busy right now. Please try again in a moment.',
-    });
+  if (places.length > 0) {
+    nearbyPlacesCache.set(cacheKey, { expiresAt: Date.now() + 1000 * 60 * 10, data: places });
+    res.json({ places });
     return;
   }
 
-  const resolvedElements: OverpassElement[] = elements;
-  const seenNames = new Set<string>();
-  const places = resolvedElements
-    .map((el) => {
-      const tags = el.tags ?? {};
-      const pLat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
-      const pLng = typeof el.lon === 'number' ? el.lon : el.center?.lon;
-      if (typeof pLat !== 'number' || typeof pLng !== 'number') return null;
+  // Serve stale cache if available rather than failing
+  if (cached && cached.data.length > 0) {
+    res.json({ places: cached.data });
+    return;
+  }
 
-      const amenity = (tags.amenity || '').toLowerCase();
-      const healthcare = (tags.healthcare || '').toLowerCase();
-      const isPharmacy = amenity === 'pharmacy' || healthcare === 'pharmacy';
-      const kind: 'pharmacy' | 'hospital' = isPharmacy ? 'pharmacy' : 'hospital';
-      if (filter !== 'all' && kind !== filter) return null;
-
-      const rawName = (tags.name || tags['name:en'] || '').trim();
-      if (!rawName) return null;
-
-      const dedupeKey = `${kind}:${rawName.toLowerCase()}:${pLat.toFixed(3)}:${pLng.toFixed(3)}`;
-      if (seenNames.has(dedupeKey)) return null;
-      seenNames.add(dedupeKey);
-
-      const address = formatOsmAddress(tags);
-      const phone = (tags.phone || tags['contact:phone'] || tags['contact:mobile'] || '').trim();
-      const openingHours = (tags.opening_hours || '').trim();
-      const distanceKm = serverHaversineKm(lat, lng, pLat, pLng);
-      const directionsUri = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${pLat},${pLng}`)}`;
-      const osmUri = `https://www.openstreetmap.org/?mlat=${pLat}&mlon=${pLng}#map=17/${pLat}/${pLng}`;
-
-      return {
-        id: `${el.type || 'node'}-${el.id ?? `${pLat}-${pLng}`}`,
-        name: rawName,
-        kind,
-        address,
-        lat: pLat,
-        lng: pLng,
-        distanceKm,
-        rating: null,
-        userRatingCount: null,
-        isOpenNow: parseOsmIsOpen(openingHours),
-        openingHours,
-        phone,
-        googleMapsUri: osmUri,
-        directionsUri,
-      };
-    })
-    .filter((p): p is NonNullable<typeof p> => p !== null)
-    .sort((a, b) => a.distanceKm - b.distanceKm)
-    .slice(0, 25);
-
-  nearbyPlacesCache.set(cacheKey, { expiresAt: Date.now() + 1000 * 60 * 3, data: places });
-  res.json({ places });
+  res.json({ places: [] });
 });
 
 function detectNearbyCareIntent(
@@ -595,9 +808,9 @@ app.post('/api/assistant/chat', async (req, res) => {
         ].join('\n')
       : `${focusPrefix}${latest.text}`;
 
-  const runStream = async (useSearch: boolean) => {
+  const runStream = async (model: 'gemini-helium' | 'gemini-3.5-flash-lite', useSearch: boolean) => {
     const stream = await ai.interactions.create({
-      model: 'gemini-helium',
+      model,
       input: promptInput,
       system_instruction: systemInstruction,
       ...(useSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
@@ -641,23 +854,44 @@ app.post('/api/assistant/chat', async (req, res) => {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
-    let useSearch = true;
-    try {
-      await runStream(useSearch);
-    } catch (searchErr) {
-      const msg = searchErr instanceof Error ? searchErr.message.toLowerCase() : '';
-      const isToolIssue =
-        msg.includes('google_search') ||
-        msg.includes('grounding') ||
-        msg.includes('tool') ||
-        msg.includes('unsupported') ||
-        msg.includes('invalid_argument');
-      if (useSearch && isToolIssue) {
-        console.warn('Retrying assistant chat without google_search:', searchErr);
-        useSearch = false;
-        await runStream(false);
-      } else {
-        throw searchErr;
+    const now = Date.now();
+    const shouldTrySearch =
+      !skipNearbyAction &&
+      focus === 'research' &&
+      now >= googleSearchCooldownUntil &&
+      !/^(hi|hello|hey|good\s+(morning|afternoon|evening)|thanks|thank\s+you|bye|akwaaba)\b/i.test(
+        latest.text.trim(),
+      );
+
+    let completed = false;
+    if (shouldTrySearch) {
+      try {
+        completed = await runStream('gemini-helium', true);
+      } catch (searchErr) {
+        const sMsg = searchErr instanceof Error ? searchErr.message.toLowerCase() : '';
+        if (sMsg.includes('429') || sMsg.includes('quota') || sMsg.includes('resource_exhausted')) {
+          googleSearchCooldownUntil = Date.now() + 1000 * 60 * 5;
+        }
+        console.warn('Google Search grounding unavailable or rate-limited; falling back cleanly:', searchErr);
+      }
+    }
+
+    if (!completed) {
+      try {
+        completed = await runStream('gemini-helium', false);
+      } catch (heliumErr) {
+        const msg = heliumErr instanceof Error ? heliumErr.message.toLowerCase() : '';
+        const isQuotaOrBusy =
+          msg.includes('429') ||
+          msg.includes('quota') ||
+          msg.includes('resource_exhausted') ||
+          msg.includes('rate');
+        if (isQuotaOrBusy) {
+          console.warn('gemini-helium busy; falling back to gemini-3.5-flash-lite:', heliumErr);
+          await runStream('gemini-3.5-flash-lite', false);
+        } else {
+          throw heliumErr;
+        }
       }
     }
 
