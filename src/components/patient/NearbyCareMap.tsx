@@ -1,30 +1,18 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import {
-  APIProvider,
-  APILoadingStatus,
-  AdvancedMarker,
-  InfoWindow,
-  Map as GoogleMap,
-  Pin,
-  useAdvancedMarkerRef,
-  useApiLoadingStatus,
-  useMap,
-  useMapsLibrary,
-} from '@vis.gl/react-google-maps';
-import {
-  AlertTriangle,
-  Building2,
   Clock,
-  Crosshair,
+  Cross,
   ExternalLink,
   Loader2,
+  LocateFixed,
   MapPin,
   Maximize2,
   Navigation,
   Phone,
   Pill,
   Search,
-  Star,
 } from 'lucide-react';
 import {
   type CareFilter,
@@ -33,640 +21,567 @@ import {
 } from '../../types/nearbyCare';
 import {
   formatDistance,
-  isQuotaError,
   lookupAreaCoordinates,
-  type PlacesLibraryLike,
   requestUserPosition,
   searchNearbyCarePlaces,
 } from '../../lib/nearbyCareService';
 
-const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() ?? '';
-const ATTRIBUTION_IDS = ['gmp_mcp_codeassist_v1_aistudio'];
-const DEFAULT_CENTER = { lat: 5.6037, lng: -0.187 }; // Accra center until user shares location or searches
-
 interface NearbyCareMapProps {
-  onContextUpdated: (context: NearbyCareContext | null) => void;
+  initialContext: NearbyCareContext | null;
+  initialFilter?: CareFilter;
+  embedded?: boolean;
+  onContextUpdated: (context: NearbyCareContext) => void;
   onAskLeticiaAboutPlaces?: () => void;
   onExpandMap?: () => void;
-  initialContext?: NearbyCareContext | null;
-  initialFilter?: CareFilter;
-  /** Render a compact interactive map card inside Talk Live or Type / Read */
-  embedded?: boolean;
-  /** Set true when already wrapped inside a parent <APIProvider> */
-  useSharedProvider?: boolean;
 }
 
-interface CarePlaceMarkerProps {
-  place: NearbyCarePlace;
-  selected: boolean;
-  onSelect: (id: string | null) => void;
+const DEFAULT_CENTER = { lat: 5.6037, lng: -0.187 }; // Accra, Ghana default until user locates
+
+function createUserPinIcon(): L.DivIcon {
+  return L.divIcon({
+    className: 'pharmamate-user-pin',
+    html: `<div style="width:18px;height:18px;border-radius:9999px;background:#2563EB;border:3px solid #FFFFFF;box-shadow:0 0 0 6px rgba(37,99,235,0.22);"></div>`,
+    iconSize: [18, 18],
+    iconAnchor: [9, 9],
+  });
 }
 
-function CarePlaceMarker({ place, selected, onSelect }: CarePlaceMarkerProps) {
-  const [markerRef, marker] = useAdvancedMarkerRef();
-  const isHospital = place.kind === 'hospital';
+function createCarePinIcon(place: NearbyCarePlace, selected: boolean): L.DivIcon {
+  const isPharmacy = place.kind === 'pharmacy';
+  const bg = selected ? '#0F172A' : isPharmacy ? '#0F766E' : '#B91C1C';
+  const size = selected ? 34 : 28;
+  const glyph = isPharmacy
+    ? `<svg width="${selected ? 17 : 14}" height="${selected ? 17 : 14}" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/></svg>`
+    : `<svg width="${selected ? 17 : 14}" height="${selected ? 17 : 14}" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>`;
 
-  return (
-    <>
-      <AdvancedMarker
-        ref={markerRef}
-        position={{ lat: place.lat, lng: place.lng }}
-        title={place.name}
-        zIndex={selected ? 50 : isHospital ? 20 : 10}
-        onClick={() => onSelect(place.id)}
-      >
-        <Pin
-          background={isHospital ? '#DC2626' : '#0F766E'}
-          borderColor={isHospital ? '#991B1B' : '#115E59'}
-          glyphColor="#FFFFFF"
-          glyphText={isHospital ? 'H' : 'P'}
-          scale={selected ? 1.25 : 1.05}
-        />
-      </AdvancedMarker>
-      {selected && marker && (
-        <InfoWindow anchor={marker} maxWidth={260} onCloseClick={() => onSelect(null)}>
-          <div className="space-y-1.5 p-0.5 text-[#0F172A]">
-            <p className="text-xs font-bold uppercase tracking-wide text-[#0F766E]">
-              {isHospital ? 'Hospital' : 'Pharmacy'}
-              {place.distanceKm !== null ? ` · ${formatDistance(place.distanceKm)}` : ''}
-            </p>
-            <p className="text-sm font-bold leading-snug">{place.name}</p>
-            {place.address && (
-              <p className="text-xs text-[#475569] leading-relaxed">{place.address}</p>
-            )}
-            <div className="flex items-center gap-2 text-xs text-[#334155]">
-              {place.isOpenNow !== null && (
-                <span
-                  className={
-                    place.isOpenNow ? 'text-[#15803D] font-semibold' : 'text-[#B91C1C] font-semibold'
-                  }
-                >
-                  {place.isOpenNow ? 'Open now' : 'Closed'}
-                </span>
-              )}
-              {place.rating !== null && (
-                <span className="inline-flex items-center gap-0.5">
-                  <Star className="w-3 h-3 fill-[#F59E0B] text-[#F59E0B]" />
-                  <span>{place.rating.toFixed(1)}</span>
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-2 pt-1">
-              <a
-                href={place.directionsUri}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0F766E] text-white text-xs font-semibold"
-              >
-                <Navigation className="w-3 h-3" />
-                <span>Directions</span>
-              </a>
-              {place.phone && (
-                <a
-                  href={`tel:${place.phone.replace(/\s+/g, '')}`}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F1F5F9] text-[#0F172A] text-xs font-semibold"
-                >
-                  <Phone className="w-3 h-3" />
-                  <span>Call</span>
-                </a>
-              )}
-            </div>
-          </div>
-        </InfoWindow>
-      )}
-    </>
-  );
+  return L.divIcon({
+    className: 'pharmamate-care-pin',
+    html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;background:${bg};border:2.5px solid #FFFFFF;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(15,23,42,0.28);transform:${selected ? 'scale(1.08)' : 'scale(1)'};transition:transform 150ms ease;">${glyph}</div>`,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
+    popupAnchor: [0, -size / 2],
+  });
 }
 
-interface ViewportSyncProps {
-  centerKey: string;
-  center: { lat: number; lng: number };
-  selectedPlace: NearbyCarePlace | null;
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
-function ViewportSync({ centerKey, center, selectedPlace }: ViewportSyncProps) {
-  const map = useMap();
-  const lastCenterKeyRef = useRef<string>('');
-  const lastSelectedIdRef = useRef<string>('');
-
-  useEffect(() => {
-    if (!map || lastCenterKeyRef.current === centerKey) return;
-    lastCenterKeyRef.current = centerKey;
-    map.panTo(center);
-    map.setZoom(13);
-  }, [map, centerKey, center]);
-
-  useEffect(() => {
-    if (!map || !selectedPlace || lastSelectedIdRef.current === selectedPlace.id) return;
-    lastSelectedIdRef.current = selectedPlace.id;
-    map.panTo({ lat: selectedPlace.lat, lng: selectedPlace.lng });
-  }, [map, selectedPlace]);
-
-  return null;
-}
-
-function NearbyCareMapInner({
-  onContextUpdated,
-  onAskLeticiaAboutPlaces,
-  onExpandMap,
+export function NearbyCareMap({
   initialContext,
   initialFilter = 'all',
   embedded = false,
+  onContextUpdated,
+  onAskLeticiaAboutPlaces,
+  onExpandMap,
 }: NearbyCareMapProps) {
-  const loadingStatus = useApiLoadingStatus();
-  const placesLib = useMapsLibrary('places') as unknown as PlacesLibraryLike | null;
-
-  const [center, setCenter] = useState<{ lat: number; lng: number }>(() =>
+  const [filter, setFilter] = useState<CareFilter>(initialFilter);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [center, setCenter] = useState<{ lat: number; lng: number }>(
     initialContext ? { lat: initialContext.lat, lng: initialContext.lng } : DEFAULT_CENTER,
   );
   const [centerLabel, setCenterLabel] = useState<string>(
-    initialContext?.centerLabel ?? 'Accra (tap My Location to center on you)',
+    initialContext?.centerLabel ?? 'Accra, Ghana',
   );
-  const [hasUserLocation, setHasUserLocation] = useState<boolean>(Boolean(initialContext));
-  const [filter, setFilter] = useState<CareFilter>(initialFilter);
-  const [openNowOnly, setOpenNowOnly] = useState(false);
-
   const [places, setPlaces] = useState<NearbyCarePlace[]>(initialContext?.places ?? []);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [locating, setLocating] = useState(false);
-  const [searching, setSearching] = useState(false);
-  const [areaQuery, setAreaQuery] = useState('');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [infoNotice, setInfoNotice] = useState<string | null>(null);
-
-  const onContextUpdatedRef = useRef(onContextUpdated);
-  useEffect(() => {
-    onContextUpdatedRef.current = onContextUpdated;
-  }, [onContextUpdated]);
-
-  const lastFetchedKeyRef = useRef<string>(
-    initialContext
-      ? `${initialContext.lat.toFixed(4)},${initialContext.lng.toFixed(4)}|${initialFilter}`
-      : '',
+  const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(
+    initialContext?.places?.[0]?.id ?? null,
   );
-  const inFlightRef = useRef<{ key: string; promise: Promise<void> } | null>(null);
-  const areaSearchInFlightRef = useRef(false);
+  const [loading, setLoading] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [hasSearched, setHasSearched] = useState(Boolean(initialContext));
 
-  // Sync external updates when Leticia refreshes places while map is already mounted
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const autoLocatedRef = useRef(false);
+  const lastExternalUpdatedAtRef = useRef<number>(initialContext?.updatedAt ?? 0);
+
+  // Sync external updates triggered by Leticia
   useEffect(() => {
-    if (!initialContext) return;
+    if (!initialContext || initialContext.updatedAt === lastExternalUpdatedAtRef.current) return;
+    lastExternalUpdatedAtRef.current = initialContext.updatedAt;
     setCenter({ lat: initialContext.lat, lng: initialContext.lng });
     setCenterLabel(initialContext.centerLabel);
-    setHasUserLocation(true);
     setPlaces(initialContext.places);
-    lastFetchedKeyRef.current = `${initialContext.lat.toFixed(4)},${initialContext.lng.toFixed(4)}|${filter}`;
-  }, [initialContext?.updatedAt]);
+    setSelectedPlaceId(initialContext.places[0]?.id ?? null);
+    setHasSearched(true);
+    setError(null);
+  }, [initialContext]);
 
   useEffect(() => {
     setFilter(initialFilter);
   }, [initialFilter]);
 
-  const centerKey = `${center.lat.toFixed(4)},${center.lng.toFixed(4)}`;
-  const searchKey = `${centerKey}|${filter}`;
-
+  // Initialize Leaflet map once
   useEffect(() => {
-    if (!placesLib || !hasUserLocation) return;
-    if (lastFetchedKeyRef.current === searchKey) return;
+    if (!mapContainerRef.current || mapRef.current) return;
 
-    let cancelled = false;
+    const map = L.map(mapContainerRef.current, {
+      center: [center.lat, center.lng],
+      zoom: 13,
+      zoomControl: true,
+      scrollWheelZoom: false,
+    });
 
-    const runSearch = async () => {
-      setSearching(true);
-      setErrorMsg(null);
-      try {
-        const ctx = await searchNearbyCarePlaces(placesLib, {
-          lat: center.lat,
-          lng: center.lng,
-          filter,
-          centerLabel,
-        });
-        if (!cancelled) {
-          lastFetchedKeyRef.current = searchKey;
-          setPlaces(ctx.places);
-          setSelectedId((prev) => (prev && ctx.places.some((m) => m.id === prev) ? prev : null));
-          onContextUpdatedRef.current(ctx);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          lastFetchedKeyRef.current = searchKey;
-          if (isQuotaError(err)) {
-            window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-            setErrorMsg('Map search limit reached right now. Please try again later.');
-          } else {
-            console.error('Nearby search error:', err);
-            setErrorMsg(
-              'Could not load nearby places right now. Try searching a city or tap My Location again.',
-            );
-          }
-        }
-      } finally {
-        if (!cancelled) setSearching(false);
-        if (inFlightRef.current?.key === searchKey) inFlightRef.current = null;
-      }
-    };
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors',
+    }).addTo(map);
 
-    if (inFlightRef.current?.key === searchKey) return;
-    inFlightRef.current = { key: searchKey, promise: runSearch() };
+    const layerGroup = L.layerGroup().addTo(map);
+    mapRef.current = map;
+    markersLayerRef.current = layerGroup;
+
+    // Ensure tiles fill container cleanly inside tabs & animated layouts
+    const resizeTimer = window.setTimeout(() => {
+      map.invalidateSize();
+    }, 180);
+
+    const handleResize = () => map.invalidateSize();
+    window.addEventListener('resize', handleResize);
 
     return () => {
-      cancelled = true;
+      window.clearTimeout(resizeTimer);
+      window.removeEventListener('resize', handleResize);
+      map.remove();
+      mapRef.current = null;
+      markersLayerRef.current = null;
     };
-  }, [placesLib, hasUserLocation, searchKey, center.lat, center.lng, filter, centerLabel]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const visiblePlaces = useMemo(() => {
+    if (filter === 'all') return places;
+    return places.filter((p) => p.kind === filter);
+  }, [places, filter]);
+
+  const selectedPlace = useMemo(
+    () => visiblePlaces.find((p) => p.id === selectedPlaceId) ?? null,
+    [visiblePlaces, selectedPlaceId],
+  );
+
+  // Sync markers and fit bounds whenever center / places / selection changes
+  useEffect(() => {
+    const map = mapRef.current;
+    const layer = markersLayerRef.current;
+    if (!map || !layer) return;
+
+    layer.clearLayers();
+    const bounds = L.latLngBounds([[center.lat, center.lng]]);
+
+    const userMarker = L.marker([center.lat, center.lng], {
+      icon: createUserPinIcon(),
+      zIndexOffset: 500,
+    }).bindPopup(`<strong>${escapeHtml(centerLabel)}</strong>`);
+    userMarker.addTo(layer);
+
+    for (const place of visiblePlaces) {
+      const isSelected = place.id === selectedPlaceId;
+      const distLabel = formatDistance(place.distanceKm);
+      const kindLabel = place.kind === 'pharmacy' ? 'Pharmacy' : 'Hospital / Clinic';
+      const popupHtml = `
+        <div style="min-width:170px;font-family:system-ui,sans-serif;">
+          <div style="font-size:11px;font-weight:700;color:${place.kind === 'pharmacy' ? '#0F766E' : '#B91C1C'};text-transform:uppercase;">${kindLabel}</div>
+          <div style="font-size:13px;font-weight:700;color:#0F172A;margin-top:2px;">${escapeHtml(place.name)}</div>
+          ${distLabel ? `<div style="font-size:12px;color:#475569;margin-top:2px;">${escapeHtml(distLabel)}</div>` : ''}
+          ${place.openingHours ? `<div style="font-size:11px;color:#0F766E;margin-top:2px;">Hours: ${escapeHtml(place.openingHours)}</div>` : ''}
+          <a href="${escapeHtml(place.directionsUri)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:6px;font-size:12px;font-weight:700;color:#0369A1;text-decoration:underline;">Get Directions</a>
+        </div>
+      `;
+
+      const marker = L.marker([place.lat, place.lng], {
+        icon: createCarePinIcon(place, isSelected),
+        zIndexOffset: isSelected ? 1000 : 100,
+      })
+        .bindPopup(popupHtml)
+        .on('click', () => {
+          setSelectedPlaceId(place.id);
+        });
+      marker.addTo(layer);
+      bounds.extend([place.lat, place.lng]);
+    }
+
+    map.invalidateSize();
+    if (visiblePlaces.length > 0) {
+      map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15 });
+    } else {
+      map.setView([center.lat, center.lng], 13);
+    }
+  }, [center, centerLabel, visiblePlaces, selectedPlaceId]);
+
+  const handleSelectPlace = useCallback((place: NearbyCarePlace) => {
+    setSelectedPlaceId(place.id);
+    if (mapRef.current) {
+      mapRef.current.flyTo([place.lat, place.lng], 16, { duration: 0.5 });
+    }
+  }, []);
+
+  const runNearbySearch = useCallback(
+    async (
+      targetLat: number,
+      targetLng: number,
+      nextFilter: CareFilter,
+      label: string,
+    ) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const ctx = await searchNearbyCarePlaces({
+          lat: targetLat,
+          lng: targetLng,
+          filter: nextFilter,
+          centerLabel: label,
+        });
+        lastExternalUpdatedAtRef.current = ctx.updatedAt;
+        setCenter({ lat: targetLat, lng: targetLng });
+        setCenterLabel(label);
+        setPlaces(ctx.places);
+        setSelectedPlaceId(ctx.places[0]?.id ?? null);
+        setHasSearched(true);
+        onContextUpdated(ctx);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Could not load nearby locations right now. Please try again.',
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [onContextUpdated],
+  );
 
   const handleUseMyLocation = useCallback(async () => {
-    setErrorMsg(null);
-    setInfoNotice(null);
     setLocating(true);
+    setError(null);
     const pos = await requestUserPosition();
     setLocating(false);
-
     if (!pos.ok) {
       if (pos.reason === 'denied') {
-        setErrorMsg(
-          'Location permission was blocked. Allow location in your browser settings, or type your city or neighborhood below.',
-        );
-      } else if (pos.reason === 'unavailable') {
-        setErrorMsg(
-          'Location is not available on this device. Search your neighborhood or city below.',
+        setError(
+          'Location permission was blocked. Please allow location in your browser settings, or search by neighborhood/city below.',
         );
       } else {
-        setErrorMsg('Could not detect your location right now. Type your city or neighborhood below.');
+        setError(
+          'Could not detect your location right now. Please type a neighborhood or city (e.g., East Legon, Accra).',
+        );
       }
       return;
     }
+    await runNearbySearch(pos.lat, pos.lng, filter, 'Your current location');
+  }, [filter, runNearbySearch]);
 
-    lastFetchedKeyRef.current = '';
-    setCenter({ lat: pos.lat, lng: pos.lng });
-    setCenterLabel('Your current location');
-    setHasUserLocation(true);
-    setInfoNotice('Showing real pharmacies and hospitals within 5 km of you.');
-  }, []);
+  useEffect(() => {
+    if (embedded || initialContext || autoLocatedRef.current) return;
+    autoLocatedRef.current = true;
+    void runNearbySearch(DEFAULT_CENTER.lat, DEFAULT_CENTER.lng, filter, 'Accra, Ghana');
+  }, [embedded, initialContext, filter, runNearbySearch]);
 
   const handleAreaSearch = async (e: FormEvent) => {
     e.preventDefault();
-    const clean = areaQuery.trim();
-    if (!clean || !placesLib || areaSearchInFlightRef.current) return;
-
-    areaSearchInFlightRef.current = true;
-    setSearching(true);
-    setErrorMsg(null);
-    setInfoNotice(null);
-
+    const clean = searchQuery.trim();
+    if (!clean) return;
+    setLoading(true);
+    setError(null);
     try {
-      const match = await lookupAreaCoordinates(placesLib, clean);
-      if (!match) {
-        setErrorMsg(`Could not find "${clean}". Try adding the city or country name.`);
+      const found = await lookupAreaCoordinates(clean);
+      if (!found) {
+        setLoading(false);
+        setError(`Could not find "${clean}". Try adding a city or region (e.g., "East Legon, Accra").`);
         return;
       }
-      lastFetchedKeyRef.current = '';
-      setCenter({ lat: match.lat, lng: match.lng });
-      setCenterLabel(match.label);
-      setHasUserLocation(true);
-      setInfoNotice(`Showing pharmacies and hospitals near ${match.label}.`);
+      await runNearbySearch(found.lat, found.lng, filter, found.label);
     } catch (err) {
-      if (isQuotaError(err)) {
-        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-        setErrorMsg('Map search limit reached right now. Please try again later.');
-      } else {
-        console.error('Area lookup failed:', err);
-        setErrorMsg('Could not look up that area right now. Please try again.');
-      }
-    } finally {
-      areaSearchInFlightRef.current = false;
-      setSearching(false);
+      setLoading(false);
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not look up that area right now. Please try again.',
+      );
     }
   };
 
-  const visiblePlaces = useMemo(() => {
-    return places.filter((p) => {
-      if (filter !== 'all' && p.kind !== filter) return false;
-      if (openNowOnly && p.isOpenNow !== true) return false;
-      return true;
-    });
-  }, [places, filter, openNowOnly]);
-
-  const selectedPlace = useMemo(
-    () => visiblePlaces.find((p) => p.id === selectedId) ?? null,
-    [visiblePlaces, selectedId],
-  );
-
-  if (loadingStatus === APILoadingStatus.FAILED || loadingStatus === APILoadingStatus.AUTH_FAILURE) {
-    return (
-      <div className="bg-white border-2 border-[#E2E8F0] rounded-2xl p-5 text-center space-y-2">
-        <AlertTriangle className="w-7 h-7 text-[#B45309] mx-auto" />
-        <h2 className="text-base font-bold text-[#0F172A]">Google Maps could not load</h2>
-        <p className="text-xs sm:text-sm text-[#475569] max-w-md mx-auto">
-          Please check your connection or try again in a moment. For urgent emergencies, call{' '}
-          <a href="tel:112" className="font-bold underline">112</a> or{' '}
-          <a href="tel:193" className="font-bold underline">193</a>.
-        </p>
-      </div>
-    );
-  }
+  const handleFilterClick = (nextFilter: CareFilter) => {
+    setFilter(nextFilter);
+    if (hasSearched) {
+      void runNearbySearch(center.lat, center.lng, nextFilter, centerLabel);
+    }
+  };
 
   return (
-    <section className={embedded ? 'space-y-3' : 'space-y-4'}>
-      {/* Embedded compact header */}
-      {embedded ? (
-        <div className="flex items-center justify-between gap-2 px-1">
-          <p className="text-xs sm:text-sm font-bold text-[#0F172A] truncate">
-            Live Map · {centerLabel}
-          </p>
-          {onExpandMap && (
+    <section
+      className={`bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl overflow-hidden ${
+        embedded ? 'space-y-3 p-3 sm:p-4' : 'space-y-4 p-3.5 sm:p-5'
+      }`}
+    >
+      {/* Top Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="font-display text-base sm:text-lg font-bold text-[#0F172A] flex items-center gap-2 truncate">
+            <MapPin className="w-4 h-4 sm:w-5 sm:h-5 text-[#0F766E] shrink-0" />
+            <span className="truncate">
+              {embedded ? `Live Map · ${centerLabel}` : 'Nearby Pharmacies & Hospitals'}
+            </span>
+          </h2>
+          {!embedded && (
+            <p className="text-xs sm:text-sm text-[#475569] truncate">
+              Showing real care locations near <span className="font-semibold">{centerLabel}</span>
+            </p>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleUseMyLocation()}
+            disabled={loading || locating}
+            className="h-9 sm:h-10 px-3 inline-flex items-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+          >
+            {locating ? (
+              <Loader2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 animate-spin" />
+            ) : (
+              <LocateFixed className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            )}
+            <span>Use My Location</span>
+          </button>
+
+          {embedded && onExpandMap && (
             <button
               type="button"
               onClick={onExpandMap}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#E0F2FE] text-[#0369A1] text-xs font-semibold hover:bg-[#BAE6FD] cursor-pointer shrink-0"
+              className="h-9 px-2.5 inline-flex items-center gap-1 rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] text-xs font-semibold cursor-pointer"
             >
-              <Maximize2 className="w-3 h-3" />
+              <Maximize2 className="w-3.5 h-3.5" />
               <span>Full Map</span>
             </button>
           )}
         </div>
-      ) : (
-        /* Full Controls Card */
-        <div className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl p-3.5 sm:p-5 space-y-3.5">
-          <div className="flex flex-col sm:flex-row gap-2">
-            <button
-              type="button"
-              onClick={() => void handleUseMyLocation()}
-              disabled={locating || searching}
-              className="h-12 px-4 inline-flex items-center justify-center gap-2 rounded-2xl bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer shrink-0"
-            >
-              {locating ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Crosshair className="w-4 h-4" />
-              )}
-              <span>{locating ? 'Finding you...' : 'Use My Location'}</span>
-            </button>
+      </div>
 
-            <form onSubmit={(e) => void handleAreaSearch(e)} className="flex-1 flex items-center gap-2 min-w-0">
+      {/* Area Search & Filter Controls */}
+      {!embedded && (
+        <div className="space-y-2.5">
+          <form onSubmit={(e) => void handleAreaSearch(e)} className="flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
-                value={areaQuery}
-                onChange={(e) => setAreaQuery(e.target.value)}
-                placeholder="Or search area (e.g., East Legon, Accra)"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search area or city (e.g., East Legon, Kumasi)..."
                 aria-label="Search neighborhood or city"
-                className="flex-1 min-w-0 h-12 rounded-2xl border-2 border-[#CBD5E1] bg-[#F8FAFC] px-3.5 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:bg-white focus:outline-none"
+                className="w-full h-11 pl-9 pr-3 rounded-xl border-2 border-[#CBD5E1] bg-white text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none"
               />
-              <button
-                type="submit"
-                disabled={searching || !areaQuery.trim()}
-                aria-label="Search area"
-                className="h-12 w-12 inline-flex items-center justify-center rounded-2xl bg-[#0F172A] hover:bg-[#1E293B] disabled:opacity-50 text-white transition-colors cursor-pointer shrink-0"
-              >
-                <Search className="w-4 h-4" />
-              </button>
-            </form>
-          </div>
+            </div>
+            <button
+              type="submit"
+              disabled={loading || !searchQuery.trim()}
+              className="h-11 px-4 rounded-xl bg-[#0369A1] hover:bg-[#075985] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer shrink-0"
+            >
+              Search
+            </button>
+          </form>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: 'all', label: 'All Care', icon: MapPin },
-                { id: 'pharmacy', label: 'Pharmacies', icon: Pill },
-                { id: 'hospital', label: 'Hospitals', icon: Building2 },
-              ] as { id: CareFilter; label: string; icon: typeof MapPin }[]
-            ).map((item) => {
-              const Icon = item.icon;
-              const active = filter === item.id;
-              return (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: 'All Care' },
+                  { id: 'pharmacy', label: 'Pharmacies' },
+                  { id: 'hospital', label: 'Hospitals' },
+                ] as const
+              ).map((item) => (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setFilter(item.id)}
-                  className={`h-9 px-3.5 inline-flex items-center gap-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
-                    active
+                  onClick={() => handleFilterClick(item.id)}
+                  className={`h-9 px-3 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+                    filter === item.id
                       ? item.id === 'hospital'
-                        ? 'bg-[#DC2626] text-white'
+                        ? 'bg-[#B91C1C] text-white'
                         : 'bg-[#0F766E] text-white'
                       : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{item.label}</span>
+                  {item.label}
                 </button>
-              );
-            })}
+              ))}
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setOpenNowOnly((prev) => !prev)}
-              className={`h-9 px-3.5 inline-flex items-center gap-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
-                openNowOnly
-                  ? 'bg-[#DCFCE7] text-[#15803D] border border-[#86EFAC]'
-                  : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]'
-              }`}
-            >
-              <Clock className="w-3.5 h-3.5" />
-              <span>Open now</span>
-            </button>
-
-            {hasUserLocation && visiblePlaces.length > 0 && onAskLeticiaAboutPlaces && (
+            {onAskLeticiaAboutPlaces && visiblePlaces.length > 0 && (
               <button
                 type="button"
                 onClick={onAskLeticiaAboutPlaces}
-                className="ml-auto h-9 px-3.5 inline-flex items-center gap-1.5 rounded-full bg-[#F0FDFA] border border-[#5EEAD4] text-[#0F766E] hover:bg-[#CCFBF1] text-xs font-semibold transition-colors cursor-pointer"
+                className="h-9 px-3 rounded-full bg-[#DCFCE7] hover:bg-[#BBF7D0] text-[#15803D] text-xs font-bold cursor-pointer"
               >
-                <span>Ask Leticia about these</span>
+                Ask Leticia about these
               </button>
             )}
           </div>
-
-          <div className="flex items-center justify-between gap-2 text-xs text-[#64748B]">
-            <span className="truncate">Center: {centerLabel}</span>
-            {searching && (
-              <span className="inline-flex items-center gap-1 text-[#0F766E] font-medium shrink-0">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Searching...</span>
-              </span>
-            )}
-          </div>
-
-          {errorMsg && (
-            <div
-              role="alert"
-              className="bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-medium text-[#B91C1C]"
-            >
-              {errorMsg}
-            </div>
-          )}
-          {infoNotice && !errorMsg && (
-            <p className="text-xs font-medium text-[#15803D]">{infoNotice}</p>
-          )}
         </div>
       )}
 
-      {/* Interactive Google Map (explicit height required!) */}
-      <div className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl overflow-hidden">
-        <div className={embedded ? 'relative h-[240px] sm:h-[260px] w-full' : 'relative h-[320px] sm:h-[380px] w-full'}>
-          <GoogleMap
-            defaultCenter={center}
-            defaultZoom={hasUserLocation ? 13 : 12}
-            mapId="DEMO_MAP_ID"
-            internalUsageAttributionIds={ATTRIBUTION_IDS}
-            gestureHandling="greedy"
-            mapTypeControl={false}
-            streetViewControl={false}
-            fullscreenControl={false}
-            className="w-full h-full"
-          >
-            <ViewportSync centerKey={centerKey} center={center} selectedPlace={selectedPlace} />
-
-            {hasUserLocation && (
-              <AdvancedMarker position={center} title="Search center" zIndex={5}>
-                <div className="w-4 h-4 rounded-full bg-[#2563EB] border-[3px] border-white shadow-md" />
-              </AdvancedMarker>
-            )}
-
-            {visiblePlaces.map((place) => (
-              <CarePlaceMarker
-                key={place.id}
-                place={place}
-                selected={selectedId === place.id}
-                onSelect={setSelectedId}
-              />
-            ))}
-          </GoogleMap>
-
-          {!hasUserLocation && (
-            <div className="absolute inset-x-3 bottom-3 bg-white/95 backdrop-blur-md border border-[#CBD5E1] rounded-2xl px-4 py-3 flex items-center justify-between gap-3 shadow-sm">
-              <p className="text-xs sm:text-sm font-medium text-[#0F172A]">
-                Tap <strong>Use My Location</strong> or search your neighborhood to see real nearby pharmacies and hospitals.
-              </p>
-              <button
-                type="button"
-                onClick={() => void handleUseMyLocation()}
-                className="h-9 px-3 rounded-xl bg-[#0F766E] text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
-              >
-                Locate Me
-              </button>
-            </div>
-          )}
+      {error && (
+        <div
+          role="alert"
+          className="bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-medium text-[#B91C1C]"
+        >
+          {error}
         </div>
+      )}
 
-        <div className="px-3.5 py-2 bg-[#F8FAFC] border-t border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#0F766E]" />
-              Pharmacy (P)
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#DC2626]" />
-              Hospital (H)
-            </span>
+      {/* Interactive Free OpenStreetMap (Leaflet) Canvas */}
+      <div className="relative isolate z-0 rounded-2xl overflow-hidden border-2 border-[#E2E8F0] bg-[#F1F5F9]">
+        <div
+          ref={mapContainerRef}
+          className={`w-full ${embedded ? 'h-[240px]' : 'h-[320px] sm:h-[380px]'}`}
+          aria-label="Interactive map of nearby pharmacies and hospitals"
+        />
+        {loading && (
+          <div className="absolute inset-0 bg-white/70 backdrop-blur-[1px] flex items-center justify-center gap-2 text-sm font-semibold text-[#0F766E] z-[1000]">
+            <Loader2 className="w-5 h-5 animate-spin" />
+            <span>Finding nearby care...</span>
           </div>
-          <span>Powered by Google Maps · Emergencies: 112 / 193</span>
-        </div>
+        )}
       </div>
 
-      {/* Results List */}
-      {hasUserLocation && !embedded && (
-        <div className="space-y-2.5">
-          <div className="flex items-center justify-between px-1">
-            <h2 className="text-sm font-bold text-[#0F172A]">
-              Nearby Results ({visiblePlaces.length})
-            </h2>
-            {visiblePlaces.length > 0 && (
-              <span className="text-xs text-[#64748B]">Sorted by nearest</span>
+      {/* Selected Place Quick Card (when embedded) or Scrollable List */}
+      {embedded && selectedPlace ? (
+        <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl p-3 space-y-1.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-[#0F172A] truncate">{selectedPlace.name}</p>
+              <p className="text-xs text-[#475569]">
+                {selectedPlace.kind === 'pharmacy' ? 'Pharmacy' : 'Hospital / Clinic'}
+                {selectedPlace.distanceKm !== null
+                  ? ` · ${formatDistance(selectedPlace.distanceKm)}`
+                  : ''}
+              </p>
+            </div>
+            <a
+              href={selectedPlace.directionsUri}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="h-8 px-2.5 inline-flex items-center gap-1 rounded-lg bg-[#0369A1] text-white text-xs font-semibold shrink-0"
+            >
+              <Navigation className="w-3.5 h-3.5" />
+              <span>Directions</span>
+            </a>
+          </div>
+          {selectedPlace.address && (
+            <p className="text-xs text-[#475569] truncate">{selectedPlace.address}</p>
+          )}
+          <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs">
+            {selectedPlace.phone && (
+              <a
+                href={`tel:${selectedPlace.phone.replace(/\s+/g, '')}`}
+                className="inline-flex items-center gap-1 font-semibold text-[#0F766E] hover:underline"
+              >
+                <Phone className="w-3 h-3" />
+                <span>{selectedPlace.phone}</span>
+              </a>
+            )}
+            {selectedPlace.openingHours && (
+              <span className="inline-flex items-center gap-1 text-[#475569]">
+                <Clock className="w-3 h-3" />
+                <span>{selectedPlace.openingHours}</span>
+              </span>
             )}
           </div>
+        </div>
+      ) : null}
 
-          {searching && visiblePlaces.length === 0 ? (
-            <div className="bg-white border-2 border-[#E2E8F0] rounded-2xl p-6 text-center text-sm text-[#475569]">
-              <Loader2 className="w-5 h-5 animate-spin text-[#0F766E] mx-auto mb-2" />
-              Finding pharmacies and hospitals near you...
-            </div>
-          ) : visiblePlaces.length === 0 ? (
-            <div className="bg-white border-2 border-[#E2E8F0] rounded-2xl p-6 text-center space-y-1.5">
-              <p className="text-sm font-semibold text-[#0F172A]">
-                {openNowOnly
-                  ? 'No open places found in this filter.'
-                  : 'No matching pharmacies or hospitals found within 5 km.'}
-              </p>
-              <p className="text-xs text-[#64748B]">
-                {openNowOnly
-                  ? 'Turn off "Open now" to see all nearby locations.'
-                  : 'Try searching a larger nearby town or switching the filter to All Care.'}
-              </p>
+      {!embedded && (
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between text-xs text-[#64748B]">
+            <span className="font-semibold">
+              {visiblePlaces.length} {visiblePlaces.length === 1 ? 'location' : 'locations'} found
+            </span>
+            <span>Free OpenStreetMap · Emergencies: 112 / 193</span>
+          </div>
+
+          {visiblePlaces.length === 0 && !loading ? (
+            <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl p-5 text-center text-sm text-[#475569]">
+              No matching pharmacies or hospitals were listed within 6 km of {centerLabel} on
+              OpenStreetMap yet. Try searching a nearby town or broader area.
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[360px] overflow-y-auto pr-0.5">
               {visiblePlaces.map((place) => {
-                const isHospital = place.kind === 'hospital';
-                const isSelected = selectedId === place.id;
+                const isSelected = place.id === selectedPlaceId;
+                const isPharmacy = place.kind === 'pharmacy';
                 return (
-                  <article
+                  <div
                     key={place.id}
-                    onClick={() => setSelectedId(place.id)}
-                    className={`bg-white border-2 rounded-2xl p-3.5 sm:p-4 transition-colors cursor-pointer ${
+                    onClick={() => handleSelectPlace(place)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleSelectPlace(place);
+                      }
+                    }}
+                    className={`text-left rounded-2xl p-3.5 border-2 transition-colors cursor-pointer space-y-2 ${
                       isSelected
-                        ? 'border-[#0F766E] bg-[#F0FDFA]/40'
-                        : 'border-[#E2E8F0] hover:border-[#94A3B8]'
+                        ? 'bg-[#F0FDFA] border-[#0F766E]'
+                        : 'bg-white border-[#E2E8F0] hover:border-[#CBD5E1]'
                     }`}
                   >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                            isHospital
-                              ? 'bg-[#FEE2E2] text-[#B91C1C]'
-                              : 'bg-[#CCFBF1] text-[#0F766E]'
-                          }`}
-                        >
-                          {isHospital ? (
-                            <Building2 className="w-3 h-3" />
-                          ) : (
-                            <Pill className="w-3 h-3" />
-                          )}
-                          {isHospital ? 'Hospital' : 'Pharmacy'}
-                        </span>
-                        {place.distanceKm !== null && (
-                          <span className="text-xs font-semibold text-[#334155]">
-                            {formatDistance(place.distanceKm)}
-                          </span>
+                    <div className="flex items-start gap-2.5">
+                      <span
+                        className={`w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0 ${
+                          isPharmacy
+                            ? 'bg-[#DCFCE7] text-[#15803D]'
+                            : 'bg-[#FEE2E2] text-[#B91C1C]'
+                        }`}
+                      >
+                        {isPharmacy ? (
+                          <Pill className="w-4 h-4" />
+                        ) : (
+                          <Cross className="w-4 h-4" />
                         )}
-                        {place.isOpenNow !== null && (
-                          <span
-                            className={`text-xs font-semibold ${
-                              place.isOpenNow ? 'text-[#15803D]' : 'text-[#B91C1C]'
-                            }`}
-                          >
-                            {place.isOpenNow ? 'Open now' : 'Closed'}
-                          </span>
-                        )}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-bold text-[#0F172A] leading-snug">
+                          {place.name}
+                        </p>
+                        <p className="text-xs text-[#475569]">
+                          {isPharmacy ? 'Pharmacy' : 'Hospital / Clinic'}
+                          {place.distanceKm !== null
+                            ? ` · ${formatDistance(place.distanceKm)}`
+                            : ''}
+                          {place.isOpenNow === true ? ' · Open 24/7' : ''}
+                        </p>
                       </div>
-                      <h3 className="text-base font-bold text-[#0F172A] leading-snug">
-                        {place.name}
-                      </h3>
-                      {place.address && (
-                        <p className="text-xs sm:text-sm text-[#475569] leading-relaxed">
-                          {place.address}
-                        </p>
-                      )}
-                      {place.rating !== null && (
-                        <p className="inline-flex items-center gap-1 text-xs text-[#475569]">
-                          <Star className="w-3.5 h-3.5 fill-[#F59E0B] text-[#F59E0B]" />
-                          <span className="font-semibold text-[#0F172A]">
-                            {place.rating.toFixed(1)}
-                          </span>
-                          {place.userRatingCount !== null && (
-                            <span>({place.userRatingCount})</span>
-                          )}
-                        </p>
-                      )}
                     </div>
 
-                    <div
-                      className="flex flex-wrap items-center gap-2 pt-3 mt-3 border-t border-[#E2E8F0]"
-                      onClick={(e) => e.stopPropagation()}
-                    >
+                    {place.address && (
+                      <p className="text-xs text-[#475569] line-clamp-2">{place.address}</p>
+                    )}
+
+                    {place.openingHours && (
+                      <p className="text-xs text-[#0F766E] flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{place.openingHours}</span>
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       <a
                         href={place.directionsUri}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold transition-colors"
+                        onClick={(e) => e.stopPropagation()}
+                        className="h-8 px-2.5 inline-flex items-center gap-1 rounded-lg bg-[#0369A1] hover:bg-[#075985] text-white text-xs font-semibold"
                       >
                         <Navigation className="w-3.5 h-3.5" />
                         <span>Directions</span>
@@ -675,10 +590,11 @@ function NearbyCareMapInner({
                       {place.phone && (
                         <a
                           href={`tel:${place.phone.replace(/\s+/g, '')}`}
-                          className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded-xl bg-[#DCFCE7] hover:bg-[#BBF7D0] text-[#15803D] text-xs font-semibold transition-colors"
+                          onClick={(e) => e.stopPropagation()}
+                          className="h-8 px-2.5 inline-flex items-center gap-1 rounded-lg bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] text-xs font-semibold"
                         >
                           <Phone className="w-3.5 h-3.5" />
-                          <span>{place.phone}</span>
+                          <span>Call</span>
                         </a>
                       )}
 
@@ -686,13 +602,14 @@ function NearbyCareMapInner({
                         href={place.googleMapsUri}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="h-9 px-3 inline-flex items-center gap-1 rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#334155] text-xs font-semibold transition-colors"
+                        onClick={(e) => e.stopPropagation()}
+                        className="h-8 px-2 inline-flex items-center gap-1 rounded-lg text-[#475569] hover:text-[#0F172A] text-xs font-medium"
                       >
-                        <span>View on Maps</span>
+                        <span>OSM</span>
                         <ExternalLink className="w-3 h-3" />
                       </a>
                     </div>
-                  </article>
+                  </div>
                 );
               })}
             </div>
@@ -700,33 +617,5 @@ function NearbyCareMapInner({
         </div>
       )}
     </section>
-  );
-}
-
-export function NearbyCareMap(props: NearbyCareMapProps) {
-  if (!MAPS_API_KEY) {
-    return (
-      <div className="bg-white border-2 border-[#E2E8F0] rounded-2xl p-6 text-center space-y-2">
-        <MapPin className="w-8 h-8 text-[#0F766E] mx-auto" />
-        <h2 className="text-lg font-bold text-[#0F172A]">Google Maps key not configured yet</h2>
-        <p className="text-sm text-[#475569] max-w-md mx-auto">
-          Add{' '}
-          <code className="font-mono text-xs bg-[#F1F5F9] px-1.5 py-0.5 rounded">
-            VITE_GOOGLE_MAPS_API_KEY
-          </code>{' '}
-          in Settings &rarr; Secrets to view nearby pharmacies and hospitals on the map.
-        </p>
-      </div>
-    );
-  }
-
-  if (props.useSharedProvider) {
-    return <NearbyCareMapInner {...props} />;
-  }
-
-  return (
-    <APIProvider apiKey={MAPS_API_KEY} libraries={['places', 'marker']} language="en">
-      <NearbyCareMapInner {...props} />
-    </APIProvider>
   );
 }

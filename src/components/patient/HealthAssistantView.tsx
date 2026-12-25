@@ -15,16 +15,13 @@ import {
   Stethoscope,
   Volume2,
 } from 'lucide-react';
-import { APIProvider, useMapsLibrary } from '@vis.gl/react-google-maps';
 import { type Prescription, type UserProfile } from '../../types/medication';
 import { type CareFilter, type NearbyCareContext } from '../../types/nearbyCare';
 import { FOOD_META, FREQUENCY_META } from '../../lib/schedule';
 import { canSpeak, speakText, stopSpeaking } from '../../lib/accessibility';
 import {
   formatDistance,
-  isQuotaError,
   lookupAreaCoordinates,
-  type PlacesLibraryLike,
   requestUserPosition,
   searchNearbyCarePlaces,
   serializeNearbyPlacesForAI,
@@ -32,23 +29,9 @@ import {
 import { NearbyCareMap } from './NearbyCareMap';
 import { LeticiaAvatar, type LeticiaMood } from './LeticiaAvatar';
 
-const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() ?? '';
-
 interface HealthAssistantViewProps {
   profile: UserProfile;
   prescriptions: Prescription[];
-}
-
-function PlacesLibrarySync({
-  onReady,
-}: {
-  onReady: (lib: PlacesLibraryLike | null) => void;
-}) {
-  const lib = useMapsLibrary('places') as unknown as PlacesLibraryLike | null;
-  useEffect(() => {
-    onReady(lib);
-  }, [lib, onReady]);
-  return null;
 }
 
 interface SourceLink {
@@ -188,15 +171,10 @@ function renderSimpleText(text: string): string {
   return text.replace(/\*\*/g, '');
 }
 
-function HealthAssistantViewInner({
+export function HealthAssistantView({
   profile,
   prescriptions,
-  placesLibRef,
-  hasMapsProvider,
-}: HealthAssistantViewProps & {
-  placesLibRef: React.MutableRefObject<PlacesLibraryLike | null>;
-  hasMapsProvider: boolean;
-}) {
+}: HealthAssistantViewProps) {
   const [mode, setMode] = useState<AssistantMode>('voice');
   const [focus, setFocus] = useState<AssistantFocus>('symptoms');
   const [nearbyContext, setNearbyContext] = useState<NearbyCareContext | null>(null);
@@ -741,32 +719,6 @@ function HealthAssistantViewInner({
       | { ok: true; context: NearbyCareContext }
       | { ok: false; message: string }
     > => {
-      if (!hasMapsProvider) {
-        return {
-          ok: false,
-          message:
-            'Google Maps is not configured yet. Please add VITE_GOOGLE_MAPS_API_KEY in Settings > Secrets.',
-        };
-      }
-
-      // Wait briefly if Places library is still finishing initial load
-      let lib = placesLibRef.current;
-      if (!lib) {
-        setMapStatusText('Loading Google Maps...');
-        for (let i = 0; i < 12; i++) {
-          await new Promise((r) => setTimeout(r, 200));
-          lib = placesLibRef.current;
-          if (lib) break;
-        }
-      }
-      if (!lib) {
-        setMapStatusText(null);
-        return {
-          ok: false,
-          message: 'Google Maps is still loading. Please try again in a moment.',
-        };
-      }
-
       setActiveMapFilter(params.filter);
       const areaClean = (params.areaQuery ?? '').trim();
       const targetLabel =
@@ -783,12 +735,12 @@ function HealthAssistantViewInner({
       if (areaClean) {
         setMapStatusText(`Looking up ${areaClean}...`);
         try {
-          const found = await lookupAreaCoordinates(lib, areaClean);
+          const found = await lookupAreaCoordinates(areaClean);
           if (!found) {
             setMapStatusText(null);
             return {
               ok: false,
-              message: `I could not find "${areaClean}" on Google Maps. Please try a fuller area or city name.`,
+              message: `I could not find "${areaClean}" on the map. Please try a fuller area or city name (for example, "East Legon, Accra").`,
             };
           }
           lat = found.lat;
@@ -796,16 +748,12 @@ function HealthAssistantViewInner({
           centerLabel = found.label;
         } catch (err) {
           setMapStatusText(null);
-          if (isQuotaError(err)) {
-            window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-            return {
-              ok: false,
-              message: 'The Google Maps search limit was reached right now. Please try again later.',
-            };
-          }
           return {
             ok: false,
-            message: `I could not look up "${areaClean}" right now. Please try again.`,
+            message:
+              err instanceof Error
+                ? err.message
+                : `I could not look up "${areaClean}" right now. Please try again.`,
           };
         }
       } else {
@@ -833,7 +781,7 @@ function HealthAssistantViewInner({
 
       setMapStatusText(`Finding real ${targetLabel} near ${centerLabel}...`);
       try {
-        const ctx = await searchNearbyCarePlaces(lib, {
+        const ctx = await searchNearbyCarePlaces({
           lat,
           lng,
           filter: params.filter,
@@ -846,20 +794,16 @@ function HealthAssistantViewInner({
         return { ok: true, context: ctx };
       } catch (err) {
         setMapStatusText(null);
-        if (isQuotaError(err)) {
-          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-          return {
-            ok: false,
-            message: 'The Google Maps search limit was reached right now. Please try again later.',
-          };
-        }
         return {
           ok: false,
-          message: 'I had trouble loading nearby locations from Google Maps right now. Please try again.',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'I had trouble loading nearby locations right now. Please try again.',
         };
       }
     },
-    [hasMapsProvider, placesLibRef],
+    [],
   );
 
   const sendChatMessage = async (
@@ -1178,10 +1122,9 @@ function HealthAssistantViewInner({
         </button>
       </div>
 
-      {/* Nearby Pharmacies & Hospitals Google Map Mode */}
+      {/* Nearby Pharmacies & Hospitals Free OpenStreetMap Mode */}
       {mode === 'map' && (
         <NearbyCareMap
-          useSharedProvider={hasMapsProvider}
           initialContext={nearbyContext}
           initialFilter={activeMapFilter}
           onContextUpdated={setNearbyContext}
@@ -1256,7 +1199,6 @@ function HealthAssistantViewInner({
             <div className="pt-4 border-t-2 border-[#E2E8F0]">
               <NearbyCareMap
                 embedded
-                useSharedProvider={hasMapsProvider}
                 initialContext={nearbyContext}
                 initialFilter={activeMapFilter}
                 onContextUpdated={setNearbyContext}
@@ -1470,7 +1412,6 @@ function HealthAssistantViewInner({
               <div className="pt-2">
                 <NearbyCareMap
                   embedded
-                  useSharedProvider={hasMapsProvider}
                   initialContext={nearbyContext}
                   initialFilter={activeMapFilter}
                   onContextUpdated={setNearbyContext}
@@ -1517,33 +1458,5 @@ function HealthAssistantViewInner({
         </section>
       )}
     </div>
-  );
-}
-
-export function HealthAssistantView(props: HealthAssistantViewProps) {
-  const placesLibRef = useRef<PlacesLibraryLike | null>(null);
-  const handlePlacesReady = useCallback((lib: PlacesLibraryLike | null) => {
-    placesLibRef.current = lib;
-  }, []);
-
-  if (!MAPS_API_KEY) {
-    return (
-      <HealthAssistantViewInner
-        {...props}
-        placesLibRef={placesLibRef}
-        hasMapsProvider={false}
-      />
-    );
-  }
-
-  return (
-    <APIProvider apiKey={MAPS_API_KEY} libraries={['places', 'marker']} language="en">
-      <PlacesLibrarySync onReady={handlePlacesReady} />
-      <HealthAssistantViewInner
-        {...props}
-        placesLibRef={placesLibRef}
-        hasMapsProvider={true}
-      />
-    </APIProvider>
   );
 }

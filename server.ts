@@ -135,7 +135,7 @@ function buildHealthSystemInstruction(
             }${p.phone ? ` · Phone: ${p.phone}` : ''}`;
           })
           .join('\n')
-      : '- No Google Maps nearby search has been run yet in this session.';
+      : '- No live map nearby search has been run yet in this session.';
 
   return [
     `You are Leticia (spelled L-E-T-I-C-I-A, never "Letica", pronounced "luh-TEE-shuh"), the Pharmamate Pocket Health Assistant — a warm, caring Ghanaian health, first-aid, and medication companion speaking with ${safeName}.`,
@@ -147,7 +147,7 @@ function buildHealthSystemInstruction(
     'Patient active prescriptions from Pharmamate (always check these for relevance or possible interactions):',
     medList,
     '',
-    `Verified nearby pharmacies & hospitals from Google Maps${safeCenter ? ` (near ${safeCenter})` : ''}:`,
+    `Verified nearby pharmacies & hospitals from the live OpenStreetMap finder${safeCenter ? ` (near ${safeCenter})` : ''}:`,
     nearbyList,
     '',
     'Your core capabilities:',
@@ -155,7 +155,7 @@ function buildHealthSystemInstruction(
     '2. Step-by-Step First Aid: For injuries or sudden issues (minor burns, cuts, bleeding, nosebleeds, sprains, insect bites, heat exhaustion, mild allergic reactions, choking, fainting, fever, diarrhea/dehydration), immediately give clear numbered first-aid steps — what to do right now and what NOT to do (e.g., never put butter or toothpaste on a burn).',
     '3. Practical Health & Home-Care Advice: Offer thoughtful next steps (rest, fluids/ORS, temperature tracking, safe comfort measures, questions to ask a doctor or pharmacist). Ask 1 or 2 gentle follow-up questions when more context (like duration, age, fever, or other medicines) would help give safer advice.',
     '4. Medication Awareness: Explain how their active Pharmamate medicines relate (food timing, common side effects, potential interactions, never doubling missed doses), without instructing them to stop, start, or change a prescription dose on their own.',
-    '5. Nearby Pharmacies & Hospitals (DIRECT MAP CONTROL & STRICT GROUNDING): You HAVE direct control over the live Google Maps finder using the `find_nearby_care` tool (and the app triggers it for text chats). When the user asks to find, show, or locate the nearest pharmacies, drugstores, chemists, hospitals, or clinics (around them OR in a named area like East Legon or Kumasi): NEVER passively tell them to go open the Nearby Map tab themselves. Instead, immediately activate `find_nearby_care` (in voice mode) so the app prompts them for location permission if needed, opens the live map, and returns verified results. ONLY name pharmacies or hospitals that appear verbatim in the verified Google Maps list above or returned by `find_nearby_care`. NEVER invent, guess, or recall pharmacy/hospital names, addresses, phone numbers, or opening hours from memory.',
+    '5. Nearby Pharmacies & Hospitals (DIRECT MAP CONTROL & STRICT GROUNDING): You HAVE direct control over the live map finder using the `find_nearby_care` tool (and the app triggers it for text chats). When the user asks to find, show, or locate the nearest pharmacies, drugstores, chemists, hospitals, or clinics (around them OR in a named area like East Legon or Kumasi): NEVER passively tell them to go open the Nearby Map tab themselves. Instead, immediately activate `find_nearby_care` (in voice mode) so the app prompts them for location permission if needed, opens the live map, and returns verified results. ONLY name pharmacies or hospitals that appear verbatim in the verified map list above or returned by `find_nearby_care`. NEVER invent, guess, or recall pharmacy/hospital names, addresses, phone numbers, or opening hours from memory.',
     ...(voiceMode
       ? [
           '6. Ending the Voice Call: You HAVE direct control to end the live voice session using the `end_call` tool. When the user asks you to end, stop, close, or hang up the call — or clearly says goodbye and indicates they are finished (e.g., "bye Leticia", "thank you, that is all", "end the call", "you can hang up now") — immediately call `end_call`. After calling it, say ONE warm, brief goodbye sentence (for example, wishing them good health and saying you are always here when they need you), and the app will hang up right after you finish speaking.',
@@ -201,6 +201,242 @@ function extractGeminiError(err: unknown): { status: number; message: string } {
 
 const app = express();
 app.use(express.json({ limit: '256kb' }));
+
+// Free OpenStreetMap geocoding & Overpass nearby care proxy (zero API key, zero billing)
+const OSM_USER_AGENT = 'PharmamateHealthApp/1.0 (+https://pharmamate-yon4.onrender.com)';
+const OVERPASS_ENDPOINTS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://lz4.overpass-api.de/api/interpreter',
+];
+
+interface CachedEntry<T> {
+  expiresAt: number;
+  data: T;
+}
+const nearbyPlacesCache = new Map<string, CachedEntry<unknown[]>>();
+const geocodeCache = new Map<string, CachedEntry<{ lat: number; lng: number; label: string } | null>>();
+
+function serverHaversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function formatOsmAddress(tags: Record<string, string | undefined>): string {
+  const street = [tags['addr:housenumber'], tags['addr:street']].filter(Boolean).join(' ').trim();
+  const suburb = tags['addr:suburb'] || tags['addr:neighbourhood'] || tags['addr:district'] || '';
+  const city = tags['addr:city'] || tags['addr:town'] || tags['addr:village'] || '';
+  const full = tags['addr:full'] || '';
+  const parts = full ? [full] : [street, suburb, city].filter(Boolean);
+  return parts.join(', ').trim();
+}
+
+function parseOsmIsOpen(openingHours: string): boolean | null {
+  const clean = openingHours.trim().toLowerCase();
+  if (!clean) return null;
+  if (clean === '24/7' || clean === 'mo-su 00:00-24:00') return true;
+  return null;
+}
+
+app.get('/api/nearby/geocode', async (req, res) => {
+  const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const query = sanitizeText(rawQuery, 120);
+  if (query.length < 2) {
+    res.status(400).json({ error: 'Please enter a neighborhood, city, or landmark name.' });
+    return;
+  }
+
+  const cacheKey = query.toLowerCase();
+  const cached = geocodeCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json({ result: cached.data });
+    return;
+  }
+
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&addressdetails=1&q=${encodeURIComponent(query)}`;
+    const response = await fetch(url, {
+      headers: {
+        'User-Agent': OSM_USER_AGENT,
+        'Accept-Language': 'en',
+      },
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!response.ok) {
+      res.status(502).json({ error: 'Location lookup is temporarily busy. Please try again.' });
+      return;
+    }
+    const rows = (await response.json()) as Array<{
+      lat?: string;
+      lon?: string;
+      display_name?: string;
+      name?: string;
+    }>;
+    const first = rows?.[0];
+    if (!first || !first.lat || !first.lon) {
+      geocodeCache.set(cacheKey, { expiresAt: Date.now() + 1000 * 60 * 5, data: null });
+      res.json({ result: null });
+      return;
+    }
+    const lat = Number(first.lat);
+    const lng = Number(first.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      res.json({ result: null });
+      return;
+    }
+    const shortLabel = (first.display_name || first.name || query)
+      .split(',')
+      .slice(0, 3)
+      .join(',')
+      .trim();
+    const data = { lat, lng, label: shortLabel || query };
+    geocodeCache.set(cacheKey, { expiresAt: Date.now() + 1000 * 60 * 30, data });
+    res.json({ result: data });
+  } catch (err) {
+    console.warn('OSM geocode error:', err);
+    res.status(502).json({ error: 'Could not reach the map location service. Please try again.' });
+  }
+});
+
+app.get('/api/nearby/places', async (req, res) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+  const rawFilter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
+  const filter: 'pharmacy' | 'hospital' | 'all' =
+    rawFilter === 'pharmacy' || rawFilter === 'hospital' ? rawFilter : 'all';
+  const rawRadius = Number(req.query.radius);
+  const radius = Number.isFinite(rawRadius) ? Math.min(Math.max(Math.round(rawRadius), 500), 15000) : 6000;
+
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+    res.status(400).json({ error: 'Valid latitude and longitude are required.' });
+    return;
+  }
+
+  const cacheKey = `${lat.toFixed(3)}:${lng.toFixed(3)}:${filter}:${radius}`;
+  const cached = nearbyPlacesCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json({ places: cached.data });
+    return;
+  }
+
+  const selectors: string[] = [];
+  if (filter === 'all' || filter === 'pharmacy') {
+    selectors.push(
+      `nwr["amenity"="pharmacy"](around:${radius},${lat},${lng});`,
+      `nwr["healthcare"="pharmacy"](around:${radius},${lat},${lng});`,
+    );
+  }
+  if (filter === 'all' || filter === 'hospital') {
+    selectors.push(
+      `nwr["amenity"="hospital"](around:${radius},${lat},${lng});`,
+      `nwr["amenity"="clinic"](around:${radius},${lat},${lng});`,
+      `nwr["amenity"="doctors"](around:${radius},${lat},${lng});`,
+      `nwr["healthcare"="hospital"](around:${radius},${lat},${lng});`,
+      `nwr["healthcare"="clinic"](around:${radius},${lat},${lng});`,
+    );
+  }
+
+  const overpassQuery = `[out:json][timeout:18];(\n${selectors.join('\n')}\n);out center 80;`;
+
+  interface OverpassElement {
+    type?: string;
+    id?: number;
+    lat?: number;
+    lon?: number;
+    center?: { lat?: number; lon?: number };
+    tags?: Record<string, string | undefined>;
+  }
+
+  let elements: OverpassElement[] | null = null;
+
+  for (const endpoint of OVERPASS_ENDPOINTS) {
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'User-Agent': OSM_USER_AGENT,
+        },
+        body: `data=${encodeURIComponent(overpassQuery)}`,
+        signal: AbortSignal.timeout(14000),
+      });
+      if (!response.ok) continue;
+      const json = (await response.json()) as { elements?: OverpassElement[] };
+      if (Array.isArray(json.elements)) {
+        elements = json.elements;
+        break;
+      }
+    } catch {
+      // Try next Overpass mirror
+    }
+  }
+
+  if (!elements) {
+    res.status(502).json({
+      error: 'The free OpenStreetMap care directory is busy right now. Please try again in a moment.',
+    });
+    return;
+  }
+
+  const resolvedElements: OverpassElement[] = elements;
+  const seenNames = new Set<string>();
+  const places = resolvedElements
+    .map((el) => {
+      const tags = el.tags ?? {};
+      const pLat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
+      const pLng = typeof el.lon === 'number' ? el.lon : el.center?.lon;
+      if (typeof pLat !== 'number' || typeof pLng !== 'number') return null;
+
+      const amenity = (tags.amenity || '').toLowerCase();
+      const healthcare = (tags.healthcare || '').toLowerCase();
+      const isPharmacy = amenity === 'pharmacy' || healthcare === 'pharmacy';
+      const kind: 'pharmacy' | 'hospital' = isPharmacy ? 'pharmacy' : 'hospital';
+      if (filter !== 'all' && kind !== filter) return null;
+
+      const rawName = (tags.name || tags['name:en'] || '').trim();
+      if (!rawName) return null;
+
+      const dedupeKey = `${kind}:${rawName.toLowerCase()}:${pLat.toFixed(3)}:${pLng.toFixed(3)}`;
+      if (seenNames.has(dedupeKey)) return null;
+      seenNames.add(dedupeKey);
+
+      const address = formatOsmAddress(tags);
+      const phone = (tags.phone || tags['contact:phone'] || tags['contact:mobile'] || '').trim();
+      const openingHours = (tags.opening_hours || '').trim();
+      const distanceKm = serverHaversineKm(lat, lng, pLat, pLng);
+      const directionsUri = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${pLat},${pLng}`)}`;
+      const osmUri = `https://www.openstreetmap.org/?mlat=${pLat}&mlon=${pLng}#map=17/${pLat}/${pLng}`;
+
+      return {
+        id: `${el.type || 'node'}-${el.id ?? `${pLat}-${pLng}`}`,
+        name: rawName,
+        kind,
+        address,
+        lat: pLat,
+        lng: pLng,
+        distanceKm,
+        rating: null,
+        userRatingCount: null,
+        isOpenNow: parseOsmIsOpen(openingHours),
+        openingHours,
+        phone,
+        googleMapsUri: osmUri,
+        directionsUri,
+      };
+    })
+    .filter((p): p is NonNullable<typeof p> => p !== null)
+    .sort((a, b) => a.distanceKm - b.distanceKm)
+    .slice(0, 25);
+
+  nearbyPlacesCache.set(cacheKey, { expiresAt: Date.now() + 1000 * 60 * 3, data: places });
+  res.json({ places });
+});
 
 function detectNearbyCareIntent(
   rawText: string,
@@ -956,7 +1192,7 @@ async function startServer() {
                     {
                       name: 'find_nearby_care',
                       description:
-                        'Activates the live Google Maps finder inside Pharmamate to locate real nearby pharmacies and/or hospitals (prompts the user for location permission if needed) and returns verified places with distance, address, open status, and phone numbers.',
+                        'Activates the live OpenStreetMap finder inside Pharmamate to locate real nearby pharmacies and/or hospitals (prompts the user for location permission if needed) and returns verified places with distance, address, opening hours, and phone numbers.',
                       parameters: {
                         type: Type.OBJECT,
                         properties: {
@@ -1162,8 +1398,27 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
+      app.use(
+        express.static(distDir, {
+          setHeaders: (res, filePath) => {
+            const base = path.basename(filePath);
+            if (
+              base === 'index.html' ||
+              base === 'sw.js' ||
+              base === 'registerSW.js' ||
+              base === 'manifest.webmanifest'
+            ) {
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+              res.setHeader('Pragma', 'no-cache');
+              res.setHeader('Expires', '0');
+            }
+          },
+        }),
+      );
       app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }

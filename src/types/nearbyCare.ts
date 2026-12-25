@@ -13,6 +13,7 @@ export interface NearbyCarePlace {
   rating: number | null;
   userRatingCount: number | null;
   isOpenNow: boolean | null;
+  openingHours?: string;
   phone: string;
   googleMapsUri: string;
   directionsUri: string;
