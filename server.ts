@@ -306,6 +306,88 @@ app.get('/api/nearby/geocode', async (req, res) => {
   }
 });
 
+// Free approximate city-level location fallback when device GPS is blocked or times out
+app.get('/api/nearby/ip-locate', async (req, res) => {
+  const fwd = req.headers['x-forwarded-for'];
+  const rawIp = Array.isArray(fwd) ? fwd[0] : typeof fwd === 'string' ? fwd.split(',')[0] : req.socket.remoteAddress || '';
+  const ip = rawIp.trim().replace(/^::ffff:/, '');
+  const isPrivateOrLocal =
+    !ip ||
+    ip === '127.0.0.1' ||
+    ip === '::1' ||
+    ip.startsWith('10.') ||
+    ip.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(ip);
+  const ipPath = isPrivateOrLocal ? '' : encodeURIComponent(ip);
+
+  try {
+    const resp = await fetch(`https://ipwho.is/${ipPath}`, {
+      headers: { 'User-Agent': OSM_USER_AGENT },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (resp.ok) {
+      const json = (await resp.json()) as {
+        success?: boolean;
+        latitude?: number;
+        longitude?: number;
+        city?: string;
+        region?: string;
+        country?: string;
+      };
+      if (json.success !== false && Number.isFinite(json.latitude) && Number.isFinite(json.longitude)) {
+        const parts = [json.city, json.region, json.country].filter(Boolean);
+        res.json({
+          result: {
+            lat: Number(json.latitude),
+            lng: Number(json.longitude),
+            label: parts.length > 0 ? `Approx. area: ${parts.slice(0, 2).join(', ')}` : 'Approximate area',
+            approximate: true,
+          },
+        });
+        return;
+      }
+    }
+  } catch {
+    // Try secondary free GeoIP service
+  }
+
+  try {
+    const url = ipPath
+      ? `https://get.geojs.io/v1/ip/geo/${ipPath}.json`
+      : 'https://get.geojs.io/v1/ip/geo.json';
+    const resp = await fetch(url, {
+      headers: { 'User-Agent': OSM_USER_AGENT },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (resp.ok) {
+      const json = (await resp.json()) as {
+        latitude?: string;
+        longitude?: string;
+        city?: string;
+        country?: string;
+      };
+      const lat = Number(json.latitude);
+      const lng = Number(json.longitude);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        const parts = [json.city, json.country].filter(Boolean);
+        res.json({
+          result: {
+            lat,
+            lng,
+            label: parts.length > 0 ? `Approx. area: ${parts.join(', ')}` : 'Approximate area',
+            approximate: true,
+          },
+        });
+        return;
+      }
+    }
+  } catch {
+    // Return null if both fail
+  }
+
+  res.json({ result: null });
+});
+
 interface NormalizedCarePlace {
   id: string;
   name: string;

@@ -21,15 +21,11 @@ export function buildDirectionsUrl(lat: number, lng: number, _name?: string): st
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${lat},${lng}`)}`;
 }
 
-export function requestUserPosition(): Promise<
+function getPositionOnce(options: PositionOptions): Promise<
   | { ok: true; lat: number; lng: number }
-  | { ok: false; reason: 'unsupported' | 'denied' | 'unavailable' }
+  | { ok: false; code: number }
 > {
   return new Promise((resolve) => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      resolve({ ok: false, reason: 'unsupported' });
-      return;
-    }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         resolve({
@@ -39,14 +35,62 @@ export function requestUserPosition(): Promise<
         });
       },
       (err) => {
-        resolve({
-          ok: false,
-          reason: err.code === err.PERMISSION_DENIED ? 'denied' : 'unavailable',
-        });
+        resolve({ ok: false, code: err.code });
       },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 },
+      options,
     );
   });
+}
+
+export async function requestUserPosition(): Promise<
+  | { ok: true; lat: number; lng: number }
+  | { ok: false; reason: 'unsupported' | 'denied' | 'unavailable' }
+> {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    return { ok: false, reason: 'unsupported' };
+  }
+
+  // First try fast network/cell location (works reliably indoors & on mobile data)
+  const fast = await getPositionOnce({
+    enableHighAccuracy: false,
+    timeout: 8000,
+    maximumAge: 180000,
+  });
+  if (fast.ok) return fast;
+
+  // If permission was explicitly blocked, don't retry
+  if (fast.code === 1) {
+    return { ok: false, reason: 'denied' };
+  }
+
+  // Retry once with high accuracy in case device requires GPS lock
+  const retry = await getPositionOnce({
+    enableHighAccuracy: true,
+    timeout: 12000,
+    maximumAge: 60000,
+  });
+  if (retry.ok) return retry;
+  return {
+    ok: false,
+    reason: retry.code === 1 ? 'denied' : 'unavailable',
+  };
+}
+
+export async function lookupApproximateIpLocation(): Promise<{
+  lat: number;
+  lng: number;
+  label: string;
+} | null> {
+  try {
+    const response = await fetch('/api/nearby/ip-locate');
+    if (!response.ok) return null;
+    const data = (await response.json()) as {
+      result?: { lat: number; lng: number; label: string } | null;
+    };
+    return data.result ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export async function lookupAreaCoordinates(

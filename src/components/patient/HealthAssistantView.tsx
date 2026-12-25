@@ -21,6 +21,7 @@ import { FOOD_META, FREQUENCY_META } from '../../lib/schedule';
 import { canSpeak, speakText, stopSpeaking } from '../../lib/accessibility';
 import {
   formatDistance,
+  lookupApproximateIpLocation,
   lookupAreaCoordinates,
   requestUserPosition,
   searchNearbyCarePlaces,
@@ -182,6 +183,7 @@ export function HealthAssistantView({
   const [mapStatusText, setMapStatusText] = useState<string | null>(null);
   const [showInlineMapInVoice, setShowInlineMapInVoice] = useState(false);
   const [showInlineMapInChat, setShowInlineMapInChat] = useState(false);
+  const [locationFallbackNote, setLocationFallbackNote] = useState<string | null>(null);
 
   // Chat state
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -554,8 +556,10 @@ export function HealthAssistantView({
                     nearestPlaces: top,
                     note:
                       top.length > 0
-                        ? 'The live map is now displayed on the user screen with pins and directions. Read back the closest options warmly and clearly.'
-                        : 'No matching facilities were found within 5 km. Kindly ask if the user would like to try another neighborhood or broader search.',
+                        ? result.context.centerLabel.startsWith('Approx. area:')
+                          ? 'GPS was blocked or unavailable, so the live map is showing approximate city-level results. Read back a couple of options warmly, clearly mention it is approximate, and let them know they can tap "Share Exact Location" or tell you their exact neighborhood.'
+                          : 'The live map is now displayed on the user screen with pins and directions. Read back the closest options warmly and clearly.'
+                        : 'No matching facilities were found within 6 km. Kindly ask if the user would like to try another neighborhood or broader search.',
                   },
                 },
               }),
@@ -733,6 +737,7 @@ export function HealthAssistantView({
       let centerLabel: string;
 
       if (areaClean) {
+        setLocationFallbackNote(null);
         setMapStatusText(`Looking up ${areaClean}...`);
         try {
           const found = await lookupAreaCoordinates(areaClean);
@@ -759,24 +764,39 @@ export function HealthAssistantView({
       } else {
         setMapStatusText(`Please tap Allow if asked for location to find nearby ${targetLabel}...`);
         const pos = await requestUserPosition();
-        if (!pos.ok) {
-          setMapStatusText(null);
-          if (pos.reason === 'denied') {
+        if (pos.ok) {
+          lat = pos.lat;
+          lng = pos.lng;
+          centerLabel = 'Your current location';
+          setLocationFallbackNote(null);
+        } else {
+          // GPS was blocked, timed out, or requires a direct tap on mobile Safari:
+          // try free city-level approximate lookup so Leticia can still help immediately
+          setMapStatusText('GPS unavailable — checking approximate area...');
+          const approx = await lookupApproximateIpLocation();
+          if (approx) {
+            lat = approx.lat;
+            lng = approx.lng;
+            centerLabel = approx.label;
+            setLocationFallbackNote(
+              pos.reason === 'denied'
+                ? `Using your approximate area (${approx.label.replace(/^Approx\. area:\s*/i, '')}) because browser location permission was blocked.`
+                : `Using your approximate area (${approx.label.replace(/^Approx\. area:\s*/i, '')}) because GPS did not respond yet.`,
+            );
+          } else {
+            setMapStatusText(null);
+            setLocationFallbackNote(
+              'Tap below to share your exact location, or tell Leticia your neighborhood (for example, "East Legon, Accra").',
+            );
             return {
               ok: false,
               message:
-                'I need permission to see your location before I can find what is nearest to you. Please allow location in your browser settings, or tell me your neighborhood or city (for example, "pharmacies in East Legon").',
+                pos.reason === 'denied'
+                  ? 'Location permission is blocked in this browser. Tap "Share Exact Location" below (or enable Location in your browser settings), or simply tell me your neighborhood or city such as "pharmacies in East Legon".'
+                  : 'I could not get your GPS location right now. Tap "Share Exact Location" below, or tell me your neighborhood or city name and I will pull up the map for you.',
             };
           }
-          return {
-            ok: false,
-            message:
-              'I could not detect your location right now. Please tell me your neighborhood or city name and I will pull up the map for you.',
-          };
         }
-        lat = pos.lat;
-        lng = pos.lng;
-        centerLabel = 'Your current location';
       }
 
       setMapStatusText(`Finding real ${targetLabel} near ${centerLabel}...`);
@@ -1195,6 +1215,22 @@ export function HealthAssistantView({
             </div>
           )}
 
+          {locationFallbackNote && (
+            <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-2xl px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-center sm:text-left">
+              <p className="text-xs sm:text-sm text-[#78350F]">{locationFallbackNote}</p>
+              <button
+                type="button"
+                onClick={() =>
+                  void executeFindNearbyCare({ filter: activeMapFilter, targetView: 'voice' })
+                }
+                className="h-9 px-3.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0 inline-flex items-center gap-1.5"
+              >
+                <MapPin className="w-3.5 h-3.5" />
+                <span>Share Exact Location</span>
+              </button>
+            </div>
+          )}
+
           {showInlineMapInVoice && nearbyContext && (
             <div className="pt-4 border-t-2 border-[#E2E8F0]">
               <NearbyCareMap
@@ -1407,6 +1443,25 @@ export function HealthAssistantView({
                   )}
                 </div>
               ))
+            )}
+            {locationFallbackNote && (
+              <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-2xl px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-2.5">
+                <p className="text-xs sm:text-sm text-[#78350F]">{locationFallbackNote}</p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void executeFindNearbyCare({ filter: activeMapFilter, targetView: 'chat' }).then(
+                      (res) => {
+                        if (res.ok) setShowInlineMapInChat(true);
+                      },
+                    )
+                  }
+                  className="h-9 px-3.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0 inline-flex items-center gap-1.5"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  <span>Share Exact Location</span>
+                </button>
+              </div>
             )}
             {showInlineMapInChat && nearbyContext && (
               <div className="pt-2">

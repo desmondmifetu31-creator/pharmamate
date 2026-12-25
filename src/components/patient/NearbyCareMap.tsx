@@ -21,6 +21,7 @@ import {
 } from '../../types/nearbyCare';
 import {
   formatDistance,
+  lookupApproximateIpLocation,
   lookupAreaCoordinates,
   requestUserPosition,
   searchNearbyCarePlaces,
@@ -264,19 +265,31 @@ export function NearbyCareMap({
     setError(null);
     const pos = await requestUserPosition();
     setLocating(false);
-    if (!pos.ok) {
-      if (pos.reason === 'denied') {
-        setError(
-          'Location permission was blocked. Please allow location in your browser settings, or search by neighborhood/city below.',
-        );
-      } else {
-        setError(
-          'Could not detect your location right now. Please type a neighborhood or city (e.g., East Legon, Accra).',
-        );
-      }
+    if (pos.ok) {
+      await runNearbySearch(pos.lat, pos.lng, filter, 'Your current location');
       return;
     }
-    await runNearbySearch(pos.lat, pos.lng, filter, 'Your current location');
+
+    const approx = await lookupApproximateIpLocation();
+    if (approx) {
+      setError(
+        pos.reason === 'denied'
+          ? `Exact GPS is blocked in this browser, so showing your approximate area (${approx.label.replace(/^Approx\. area:\s*/i, '')}). Allow Location in browser settings or search your neighborhood below.`
+          : `GPS did not respond yet, so showing your approximate area (${approx.label.replace(/^Approx\. area:\s*/i, '')}). You can also type your exact neighborhood below.`,
+      );
+      await runNearbySearch(approx.lat, approx.lng, filter, approx.label);
+      return;
+    }
+
+    if (pos.reason === 'denied') {
+      setError(
+        'Location permission was blocked. Please allow location in your browser settings, or search by neighborhood/city below.',
+      );
+    } else {
+      setError(
+        'Could not detect your location right now. Please type a neighborhood or city (e.g., East Legon, Accra).',
+      );
+    }
   }, [filter, runNearbySearch]);
 
   useEffect(() => {
