@@ -31,6 +31,7 @@ interface LocalVoicePanelProps {
 }
 
 const DEFAULT_GREETING_TWI = 'Akwaaba! Me din de Leticia. Kasa kyerɛ me sɛnea wo ho te.';
+const DEFAULT_GREETING_ENG = 'Welcome! My name is Leticia. Tell me how you are feeling.';
 
 function pickSupportedAudioMime(): string {
   if (typeof MediaRecorder === 'undefined') return 'audio/webm';
@@ -92,6 +93,7 @@ export function LocalVoicePanel({
   const createdUrlsRef = useRef<string[]>([]);
   const endRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
+  const autoGreetedRef = useRef(false);
 
   const stopAudioPlayback = useCallback(() => {
     if (audioElRef.current) {
@@ -169,9 +171,9 @@ export function LocalVoicePanel({
     [stopAudioPlayback],
   );
 
-  const handleHearGreeting = async () => {
+  const handleHearGreeting = useCallback(async () => {
     setError(null);
-    setStatusNote('Preparing Twi greeting...');
+    setStatusNote('Leticia is getting ready to greet you in Twi...');
     setState('processing');
     try {
       const res = await fetch('/api/assistant/local-voice', {
@@ -192,14 +194,37 @@ export function LocalVoicePanel({
       }
       const url = base64ToBlobUrl(data.audioBase64, data.audioMimeType || 'audio/wav');
       createdUrlsRef.current.push(url);
+      if (!mountedRef.current) return;
+
+      setTurns((prev) =>
+        prev.length > 0
+          ? prev
+          : [
+              {
+                id: `greet-${Date.now()}`,
+                role: 'assistant',
+                localText: DEFAULT_GREETING_TWI,
+                englishText: DEFAULT_GREETING_ENG,
+                audioUrl: url,
+              },
+            ],
+      );
       setStatusNote(null);
       playAudioUrl(url);
     } catch (err) {
+      if (!mountedRef.current) return;
       setStatusNote(null);
       setState('idle');
       setError(err instanceof Error ? err.message : 'Could not load Twi greeting right now.');
     }
-  };
+  }, [language, playAudioUrl]);
+
+  // Greet automatically in Twi the first time the user switches into Twi mode
+  useEffect(() => {
+    if (autoGreetedRef.current) return;
+    autoGreetedRef.current = true;
+    void handleHearGreeting();
+  }, [handleHearGreeting]);
 
   const sendRecordedBlob = async (blob: Blob) => {
     setError(null);
