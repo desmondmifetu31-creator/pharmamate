@@ -29,6 +29,7 @@ import {
 } from '../../lib/nearbyCareService';
 import { NearbyCareMap } from './NearbyCareMap';
 import { LeticiaAvatar, type LeticiaMood } from './LeticiaAvatar';
+import { LocalVoicePanel } from './LocalVoicePanel';
 
 interface HealthAssistantViewProps {
   profile: UserProfile;
@@ -177,6 +178,7 @@ export function HealthAssistantView({
   prescriptions,
 }: HealthAssistantViewProps) {
   const [mode, setMode] = useState<AssistantMode>('voice');
+  const [voiceLanguage, setVoiceLanguage] = useState<'en' | 'twi'>('en');
   const [focus, setFocus] = useState<AssistantFocus>('symptoms');
   const [nearbyContext, setNearbyContext] = useState<NearbyCareContext | null>(null);
   const [activeMapFilter, setActiveMapFilter] = useState<CareFilter>('all');
@@ -1162,109 +1164,156 @@ export function HealthAssistantView({
       {/* Live Voice Companion Mode */}
       {mode === 'voice' && (
         <section className="bg-white border-2 border-[#E2E8F0] rounded-2xl sm:rounded-3xl p-4 sm:p-8 space-y-5 sm:space-y-6">
-          <div className="flex flex-col items-center text-center space-y-4 sm:space-y-5">
-            <LeticiaAvatar mood={voiceMood} level={audioLevel} size="lg" />
-
-            <div className="space-y-1">
-              <h2 className="font-display text-2xl font-bold text-[#0F172A]">
-                {voiceState === 'idle' && 'Akwaaba — talk with Leticia'}
-                {voiceState === 'connecting' && 'Connecting with Leticia...'}
-                {voiceState === 'listening' && 'Leticia is listening...'}
-                {voiceState === 'speaking' && 'Leticia is speaking'}
-              </h2>
-              <p className="text-base text-[#475569] max-w-md mx-auto">
-                {voiceState === 'idle'
-                  ? `Tap the button below and tell me how you are feeling. I can see your ${medicationsPayload.length} active ${medicationsPayload.length === 1 ? 'medicine' : 'medicines'}.`
-                  : 'Speak normally. You can interrupt anytime to ask another question.'}
-              </p>
+          {/* Voice Language Switcher: English (Live) vs Twi (Khaya AI) */}
+          <div className="flex justify-center">
+            <div className="inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-xl border border-[#E2E8F0]">
+              <button
+                type="button"
+                onClick={() => {
+                  if (voiceLanguage !== 'en') setVoiceLanguage('en');
+                }}
+                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                  voiceLanguage === 'en'
+                    ? 'bg-white text-[#0F172A] shadow-sm'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                English (Live)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (voiceLanguage !== 'twi') {
+                    stopVoiceSession();
+                    setVoiceLanguage('twi');
+                  }
+                }}
+                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                  voiceLanguage === 'twi'
+                    ? 'bg-white text-[#0F766E] shadow-sm'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                Twi (Akan)
+              </button>
             </div>
-
-            {voiceState === 'idle' ? (
-              <button
-                type="button"
-                onClick={() => void startVoiceSession()}
-                className="w-full max-w-sm h-16 inline-flex items-center justify-center gap-3 rounded-2xl bg-[#15803D] hover:bg-[#166534] text-white text-xl font-bold transition-colors cursor-pointer"
-              >
-                <Mic className="w-6 h-6" />
-                <span>Start Talking</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={stopVoiceSession}
-                className="w-full max-w-sm h-16 inline-flex items-center justify-center gap-3 rounded-2xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xl font-bold transition-colors cursor-pointer"
-              >
-                <MicOff className="w-6 h-6" />
-                <span>End Talk</span>
-              </button>
-            )}
           </div>
 
-          {voiceError && (
-            <div
-              role="alert"
-              className="bg-red-50 border border-red-200 rounded-2xl px-4 py-3 text-sm font-medium text-[#B91C1C] text-center"
-            >
-              {voiceError}
-            </div>
-          )}
+          {voiceLanguage === 'twi' ? (
+            <LocalVoicePanel
+              language="twi"
+              patientName={profile.displayName || ''}
+              medications={medicationsPayload}
+              nearbyPlaces={nearbyContext ? serializeNearbyPlacesForAI(nearbyContext.places) : []}
+              nearbyCenterLabel={nearbyContext?.centerLabel || ''}
+            />
+          ) : (
+            <>
+              <div className="flex flex-col items-center text-center space-y-4 sm:space-y-5">
+                <LeticiaAvatar mood={voiceMood} level={audioLevel} size="lg" />
 
-          {mapStatusText && (
-            <div className="bg-[#E0F2FE] border border-[#7DD3FC] rounded-2xl px-4 py-3 text-sm font-medium text-[#0369A1] text-center">
-              {mapStatusText}
-            </div>
-          )}
-
-          {locationFallbackNote && (
-            <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-2xl px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-center sm:text-left">
-              <p className="text-xs sm:text-sm text-[#78350F]">{locationFallbackNote}</p>
-              <button
-                type="button"
-                onClick={() =>
-                  void executeFindNearbyCare({ filter: activeMapFilter, targetView: 'voice' })
-                }
-                className="h-9 px-3.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0 inline-flex items-center gap-1.5"
-              >
-                <MapPin className="w-3.5 h-3.5" />
-                <span>Share Exact Location</span>
-              </button>
-            </div>
-          )}
-
-          {showInlineMapInVoice && nearbyContext && (
-            <div className="pt-4 border-t-2 border-[#E2E8F0]">
-              <NearbyCareMap
-                embedded
-                initialContext={nearbyContext}
-                initialFilter={activeMapFilter}
-                onContextUpdated={setNearbyContext}
-                onExpandMap={() => handleModeSwitch('map')}
-              />
-            </div>
-          )}
-
-          {voiceTranscripts.length > 0 && (
-            <div className="pt-5 border-t-2 border-[#E2E8F0] space-y-3 max-h-72 overflow-y-auto">
-              <p className="text-xs font-semibold text-[#64748B] uppercase tracking-wide">
-                Live Captions
-              </p>
-              {voiceTranscripts.map((item) => (
-                <div
-                  key={item.id}
-                  className={`rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 text-sm sm:text-base leading-relaxed ${
-                    item.role === 'user'
-                      ? 'bg-[#F1F5F9] text-[#0F172A] ml-2 sm:ml-6'
-                      : 'bg-[#F0FDFA] border border-[#99F6E4] text-[#0F172A] mr-2 sm:mr-6'
-                  }`}
-                >
-                  <p className="text-xs font-bold mb-0.5 text-[#475569]">
-                    {item.role === 'user' ? 'You' : 'Leticia'}
+                <div className="space-y-1">
+                  <h2 className="font-display text-2xl font-bold text-[#0F172A]">
+                    {voiceState === 'idle' && 'Akwaaba — talk with Leticia'}
+                    {voiceState === 'connecting' && 'Connecting with Leticia...'}
+                    {voiceState === 'listening' && 'Leticia is listening...'}
+                    {voiceState === 'speaking' && 'Leticia is speaking'}
+                  </h2>
+                  <p className="text-base text-[#475569] max-w-md mx-auto">
+                    {voiceState === 'idle'
+                      ? `Tap the button below and tell me how you are feeling. I can see your ${medicationsPayload.length} active ${medicationsPayload.length === 1 ? 'medicine' : 'medicines'}.`
+                      : 'Speak normally. You can interrupt anytime to ask another question.'}
                   </p>
-                  <p>{item.text}</p>
                 </div>
-              ))}
-              <div ref={chatEndRef} />
-            </div>
+
+                {voiceState === 'idle' ? (
+                  <button
+                    type="button"
+                    onClick={() => void startVoiceSession()}
+                    className="w-full max-w-sm h-16 inline-flex items-center justify-center gap-3 rounded-2xl bg-[#15803D] hover:bg-[#166534] text-white text-xl font-bold transition-colors cursor-pointer"
+                  >
+                    <Mic className="w-6 h-6" />
+                    <span>Start Talking</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={stopVoiceSession}
+                    className="w-full max-w-sm h-16 inline-flex items-center justify-center gap-3 rounded-2xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xl font-bold transition-colors cursor-pointer"
+                  >
+                    <MicOff className="w-6 h-6" />
+                    <span>End Talk</span>
+                  </button>
+                )}
+              </div>
+
+              {voiceError && (
+                <div
+                  role="alert"
+                  className="bg-red-50 border border-red-200 rounded-2xl px-4 py-3 text-sm font-medium text-[#B91C1C] text-center"
+                >
+                  {voiceError}
+                </div>
+              )}
+
+              {mapStatusText && (
+                <div className="bg-[#E0F2FE] border border-[#7DD3FC] rounded-2xl px-4 py-3 text-sm font-medium text-[#0369A1] text-center">
+                  {mapStatusText}
+                </div>
+              )}
+
+              {locationFallbackNote && (
+                <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-2xl px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-center sm:text-left">
+                  <p className="text-xs sm:text-sm text-[#78350F]">{locationFallbackNote}</p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void executeFindNearbyCare({ filter: activeMapFilter, targetView: 'voice' })
+                    }
+                    className="h-9 px-3.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0 inline-flex items-center gap-1.5"
+                  >
+                    <MapPin className="w-3.5 h-3.5" />
+                    <span>Share Exact Location</span>
+                  </button>
+                </div>
+              )}
+
+              {showInlineMapInVoice && nearbyContext && (
+                <div className="pt-4 border-t-2 border-[#E2E8F0]">
+                  <NearbyCareMap
+                    embedded
+                    initialContext={nearbyContext}
+                    initialFilter={activeMapFilter}
+                    onContextUpdated={setNearbyContext}
+                    onExpandMap={() => handleModeSwitch('map')}
+                  />
+                </div>
+              )}
+
+              {voiceTranscripts.length > 0 && (
+                <div className="pt-5 border-t-2 border-[#E2E8F0] space-y-3 max-h-72 overflow-y-auto">
+                  <p className="text-xs font-semibold text-[#64748B] uppercase tracking-wide">
+                    Live Captions
+                  </p>
+                  {voiceTranscripts.map((item) => (
+                    <div
+                      key={item.id}
+                      className={`rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 text-sm sm:text-base leading-relaxed ${
+                        item.role === 'user'
+                          ? 'bg-[#F1F5F9] text-[#0F172A] ml-2 sm:ml-6'
+                          : 'bg-[#F0FDFA] border border-[#99F6E4] text-[#0F172A] mr-2 sm:mr-6'
+                      }`}
+                    >
+                      <p className="text-xs font-bold mb-0.5 text-[#475569]">
+                        {item.role === 'user' ? 'You' : 'Leticia'}
+                      </p>
+                      <p>{item.text}</p>
+                    </div>
+                  ))}
+                  <div ref={chatEndRef} />
+                </div>
+              )}
+            </>
           )}
         </section>
       )}

@@ -7,6 +7,14 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI, Modality, Type, type LiveServerMessage } from '@google/genai';
 import { WebSocketServer, type WebSocket } from 'ws';
 import * as webpush from 'web-push';
+import {
+  KhayaApiError,
+  LOCAL_LANGUAGES,
+  isKhayaConfigured,
+  isLocalLanguageCode,
+  khayaSynthesize,
+  khayaTranscribe,
+} from './server/khaya.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -200,7 +208,15 @@ function extractGeminiError(err: unknown): { status: number; message: string } {
 }
 
 const app = express();
-app.use(express.json({ limit: '256kb' }));
+const defaultJsonParser = express.json({ limit: '256kb' });
+const localVoiceJsonParser = express.json({ limit: '8mb' });
+app.use((req, res, next) => {
+  if (req.path === '/api/assistant/local-voice') {
+    next();
+    return;
+  }
+  defaultJsonParser(req, res, next);
+});
 
 // Free OpenStreetMap geocoding & Overpass nearby care proxy (zero API key, zero billing)
 const OSM_USER_AGENT = 'PharmamateHealthApp/1.0 (+https://pharmamate-yon4.onrender.com)';
@@ -988,6 +1004,212 @@ app.post('/api/assistant/chat', async (req, res) => {
       res.write(`data: ${JSON.stringify({ error: message })}\n\n`);
       res.end();
     }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Local Ghanaian Language Voice Assistant (Khaya AI + Gemini safe pipeline)
+// ---------------------------------------------------------------------------
+
+app.get('/api/assistant/local-languages', (_req, res) => {
+  res.json({
+    configured: isKhayaConfigured(),
+    languages: Object.values(LOCAL_LANGUAGES).map((lang) => ({
+      code: lang.code,
+      label: lang.label,
+      nativeLabel: lang.nativeLabel,
+      greetingLocal: lang.greetingLocal,
+    })),
+  });
+});
+
+app.post('/api/assistant/local-voice', localVoiceJsonParser, async (req, res) => {
+  if (!isKhayaConfigured()) {
+    res.status(503).json({
+      error: 'Local language voice is not configured yet. Please add KHAYA_API_KEY to your environment.',
+    });
+    return;
+  }
+
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const languageCode = isLocalLanguageCode(body.language) ? body.language : 'twi';
+  const langConfig = LOCAL_LANGUAGES[languageCode];
+
+  try {
+    // Optional fast path: synthesize a short greeting or cached phrase in the local language
+    if (typeof body.speakOnlyText === 'string' && body.speakOnlyText.trim().length > 0) {
+      const phrase = sanitizeText(body.speakOnlyText, 400);
+      const { audio, contentType } = await khayaSynthesize(phrase, languageCode);
+      res.json({
+        language: languageCode,
+        replyLocalText: phrase,
+        audioBase64: audio.toString('base64'),
+        audioMimeType: contentType,
+      });
+      return;
+    }
+
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: 'The AI Health Assistant is not configured yet. Please add GEMINI_API_KEY to your environment.',
+      });
+      return;
+    }
+
+    const rawAudioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+    if (!rawAudioBase64) {
+      res.status(400).json({ error: 'Please record a short message before sending.' });
+      return;
+    }
+
+    const audioBuffer = Buffer.from(rawAudioBase64, 'base64');
+    if (audioBuffer.length < 400) {
+      res.status(400).json({ error: 'Recording was too short. Please tap Speak and try again.' });
+      return;
+    }
+    if (audioBuffer.length > 5 * 1024 * 1024) {
+      res.status(413).json({ error: 'Recording is too large. Please keep voice notes under 45 seconds.' });
+      return;
+    }
+
+    const mimeType = sanitizeText(body.mimeType, 80) || 'audio/webm';
+    const patientName = sanitizeText(body.patientName, 80);
+    const medications = sanitizeMedications(body.medications);
+    const nearbyPlaces = sanitizeNearbyPlaces(body.nearbyPlaces);
+    const nearbyCenterLabel = sanitizeText(body.nearbyCenterLabel, 100);
+    const rawHistory = Array.isArray(body.history) ? body.history : [];
+    const history: ChatTurn[] = rawHistory
+      .slice(-8)
+      .map((m) => {
+        const obj = (m && typeof m === 'object' ? m : {}) as Record<string, unknown>;
+        const role: 'user' | 'assistant' = obj.role === 'assistant' ? 'assistant' : 'user';
+        return { role, text: sanitizeText(obj.text, 600) };
+      })
+      .filter((m) => m.text.length > 0);
+
+    // 1. Speech-to-Text in local Ghanaian language via Khaya ASR
+    const userLocalText = await khayaTranscribe(audioBuffer, mimeType, languageCode);
+    if (!userLocalText) {
+      res.status(422).json({
+        error: `I couldn't clearly hear that in ${langConfig.label}. Please speak a little closer to your microphone and try again.`,
+      });
+      return;
+    }
+
+    // 2. Single-pass Gemini clinical reasoning + accurate local-language translation.
+    // Benchmarked live: Gemini outperforms Khaya Translate on Twi medical idioms
+    // (e.g. "Meti pae me" = headache) and cuts Khaya quota usage in half (2 calls/turn).
+    const systemInstruction = [
+      buildHealthSystemInstruction(patientName, medications, true, nearbyPlaces, nearbyCenterLabel),
+      '',
+      `LOCAL LANGUAGE MODE (${langConfig.nativeLabel}):`,
+      `- The patient spoke in ${langConfig.label}, transcribed by ASR as text.`,
+      '- Interpret medical idioms accurately in Ghanaian context (e.g., "me ti pae me" = headache, "me honam hyehye me" = fever).',
+      '- Respond with ONLY a valid JSON object (no markdown fences, no extra prose) with these exact 3 string keys:',
+      '  "userEnglishText": accurate English meaning of what the patient said,',
+      '  "replyEnglishText": brief, safe, empathetic English advice (2 short sentences, under 55 words, no markdown or emojis),',
+      `  "replyLocalText": accurate, warm, natural ${langConfig.label} translation of replyEnglishText (plain text, no markdown, no emojis, clean for text-to-speech).`,
+    ].join('\n');
+
+    const promptInput =
+      history.length > 0
+        ? [
+            'Recent conversation (English summary):',
+            ...history.map((t) => `${t.role === 'user' ? 'Patient' : 'Leticia'}: ${t.text}`),
+            '',
+            `Patient's new ${langConfig.label} message (ASR transcript): "${userLocalText}"`,
+          ].join('\n')
+        : `Patient's ${langConfig.label} message (ASR transcript): "${userLocalText}"`;
+
+    const runGeminiTurn = async (model: 'gemini-helium' | 'gemini-3.5-flash-lite'): Promise<string> => {
+      const stream = await ai.interactions.create({
+        model,
+        input: promptInput,
+        system_instruction: systemInstruction,
+        stream: true,
+        store: false,
+        generation_config: {
+          thinking_level: 'low',
+        },
+      });
+      let text = '';
+      for await (const event of stream) {
+        if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+          text += event.delta.text;
+        }
+      }
+      return text.trim();
+    };
+
+    let rawGeminiOutput = '';
+    try {
+      rawGeminiOutput = await runGeminiTurn('gemini-helium');
+    } catch (heliumErr) {
+      const msg = heliumErr instanceof Error ? heliumErr.message.toLowerCase() : '';
+      const isQuotaOrBusy =
+        msg.includes('429') ||
+        msg.includes('quota') ||
+        msg.includes('resource_exhausted') ||
+        msg.includes('rate');
+      if (isQuotaOrBusy) {
+        console.warn('gemini-helium busy during local voice; falling back to gemini-3.5-flash-lite:', heliumErr);
+        rawGeminiOutput = await runGeminiTurn('gemini-3.5-flash-lite');
+      } else {
+        throw heliumErr;
+      }
+    }
+
+    let userEnglishText = '';
+    let replyEnglishText = '';
+    let replyLocalText = '';
+    try {
+      const cleaned = rawGeminiOutput
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+      const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+      const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : cleaned) as Record<string, unknown>;
+      if (typeof parsed.userEnglishText === 'string') userEnglishText = parsed.userEnglishText.trim();
+      if (typeof parsed.replyEnglishText === 'string') {
+        replyEnglishText = parsed.replyEnglishText.replace(/[*_#`~]+/g, '').trim();
+      }
+      if (typeof parsed.replyLocalText === 'string') {
+        replyLocalText = parsed.replyLocalText.replace(/[*_#`~]+/g, '').trim();
+      }
+    } catch {
+      const fallbackText = rawGeminiOutput.replace(/[*_#`~]+/g, '').replace(/\s+/g, ' ').trim();
+      replyEnglishText = fallbackText;
+      replyLocalText = fallbackText;
+    }
+
+    if (!replyLocalText) {
+      replyEnglishText =
+        replyEnglishText ||
+        'I am sorry, I could not generate a helpful answer just now. Please try again or speak with your pharmacist.';
+      replyLocalText =
+        'Mepa wo kyɛw, mannya mmuaeɛ pa mprempren. Mesrɛ wo, san sɔ hwɛ bio anaa kasa kyerɛ wo pharmacist.';
+    }
+
+    // 3. Synthesize native Ghanaian speech WAV via Khaya TTS
+    const { audio, contentType } = await khayaSynthesize(replyLocalText, languageCode);
+
+    res.json({
+      language: languageCode,
+      userLocalText,
+      userEnglishText,
+      replyEnglishText,
+      replyLocalText,
+      audioBase64: audio.toString('base64'),
+      audioMimeType: contentType,
+    });
+  } catch (err) {
+    console.error('Local voice assistant error:', err);
+    if (err instanceof KhayaApiError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    const { status, message } = extractGeminiError(err);
+    res.status(status).json({ error: message });
   }
 });
 
