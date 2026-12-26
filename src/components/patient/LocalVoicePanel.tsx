@@ -203,8 +203,19 @@ export function LocalVoicePanel({
 
   const sendRecordedBlob = async (blob: Blob) => {
     setError(null);
-    setStatusNote('Listening in Twi, checking your question, and preparing Leticia’s reply...');
+    setStatusNote('Hearing your Twi voice note...');
     setState('processing');
+    const stageTimers: number[] = [];
+    stageTimers.push(
+      window.setTimeout(() => {
+        if (mountedRef.current) setStatusNote('Checking your question safely with Leticia...');
+      }, 2200),
+    );
+    stageTimers.push(
+      window.setTimeout(() => {
+        if (mountedRef.current) setStatusNote('Generating Leticia’s Twi voice reply...');
+      }, 5000),
+    );
     try {
       const audioBase64 = await blobToBase64(blob);
       const history = turns.slice(-6).map((t) => ({
@@ -276,6 +287,8 @@ export function LocalVoicePanel({
       setError(
         err instanceof Error ? err.message : 'Something went wrong while processing your Twi message.',
       );
+    } finally {
+      for (const timer of stageTimers) window.clearTimeout(timer);
     }
   };
 
@@ -295,9 +308,12 @@ export function LocalVoicePanel({
       chunksRef.current = [];
 
       const mimeType = pickSupportedAudioMime();
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
+      // 32 kbps is crystal clear for speech and ~4x smaller on 3G/4G networks
+      const recorderOptions: MediaRecorderOptions = {
+        audioBitsPerSecond: 32000,
+        ...(mimeType ? { mimeType } : {}),
+      };
+      const recorder = new MediaRecorder(stream, recorderOptions);
       recorderRef.current = recorder;
 
       recorder.ondataavailable = (event) => {

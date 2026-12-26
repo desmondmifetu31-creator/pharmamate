@@ -1107,8 +1107,8 @@ app.post('/api/assistant/local-voice', localVoiceJsonParser, async (req, res) =>
       '- Interpret medical idioms accurately in Ghanaian context (e.g., "me ti pae me" = headache, "me honam hyehye me" = fever).',
       '- Respond with ONLY a valid JSON object (no markdown fences, no extra prose) with these exact 3 string keys:',
       '  "userEnglishText": accurate English meaning of what the patient said,',
-      '  "replyEnglishText": brief, safe, empathetic English advice (2 short sentences, under 55 words, no markdown or emojis),',
-      `  "replyLocalText": accurate, warm, natural ${langConfig.label} translation of replyEnglishText (plain text, no markdown, no emojis, clean for text-to-speech).`,
+      '  "replyEnglishText": brief, safe, empathetic English advice (1 to 2 short sentences, under 35 words, no markdown or emojis),',
+      `  "replyLocalText": accurate, warm, natural ${langConfig.label} translation of replyEnglishText (plain text, under 35 words, no markdown, no emojis, clean for fast text-to-speech).`,
     ].join('\n');
 
     const promptInput =
@@ -1141,22 +1141,14 @@ app.post('/api/assistant/local-voice', localVoiceJsonParser, async (req, res) =>
       return text.trim();
     };
 
+    // Use gemini-3.5-flash-lite first for Twi voice turns (2-3x faster turnaround),
+    // falling back to gemini-helium if unavailable.
     let rawGeminiOutput = '';
     try {
+      rawGeminiOutput = await runGeminiTurn('gemini-3.5-flash-lite');
+    } catch (liteErr) {
+      console.warn('gemini-3.5-flash-lite busy during local voice; falling back to gemini-helium:', liteErr);
       rawGeminiOutput = await runGeminiTurn('gemini-helium');
-    } catch (heliumErr) {
-      const msg = heliumErr instanceof Error ? heliumErr.message.toLowerCase() : '';
-      const isQuotaOrBusy =
-        msg.includes('429') ||
-        msg.includes('quota') ||
-        msg.includes('resource_exhausted') ||
-        msg.includes('rate');
-      if (isQuotaOrBusy) {
-        console.warn('gemini-helium busy during local voice; falling back to gemini-3.5-flash-lite:', heliumErr);
-        rawGeminiOutput = await runGeminiTurn('gemini-3.5-flash-lite');
-      } else {
-        throw heliumErr;
-      }
     }
 
     let userEnglishText = '';
