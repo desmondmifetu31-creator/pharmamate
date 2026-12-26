@@ -35,6 +35,20 @@ interface PharmacistOverviewViewProps {
   onCallPatient: (rx: Prescription) => void;
 }
 
+export function describeCareCodeError(err: unknown): string {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return 'You appear to be offline. Reconnect to the internet and try checking this Care Code again.';
+  }
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  if (msg.includes('permission-denied') || msg.includes('permission denied')) {
+    return 'Access denied while checking Care Code. Please confirm your email is verified and sign in again.';
+  }
+  if (msg.includes('unavailable') || msg.includes('network') || msg.includes('offline')) {
+    return 'Could not reach Pharmamate right now. Please check your internet connection and retry.';
+  }
+  return 'Unable to check that Care Code right now. Please try again in a moment.';
+}
+
 export function PharmacistOverviewView({
   profile,
   prescriptions,
@@ -132,8 +146,8 @@ export function PharmacistOverviewView({
         patientName: record.patientId === profile.uid ? profile.displayName : record.displayLabel,
         careCode: record.code,
       });
-    } catch {
-      setLookupError('Unable to check that Care Code right now. Please check your connection and try again.');
+    } catch (err) {
+      setLookupError(describeCareCodeError(err));
     } finally {
       setLookingUp(false);
     }

@@ -29,7 +29,7 @@ import {
   makeDisplayLabel,
 } from '../../lib/schedule';
 import { issuePrescription, lookupCareCode, normalizeCareCode } from '../../lib/dataService';
-import type { ConnectedPatient } from './PharmacistOverviewView';
+import { describeCareCodeError, type ConnectedPatient } from './PharmacistOverviewView';
 
 interface IssuePrescriptionViewProps {
   profile: UserProfile;
@@ -144,8 +144,8 @@ export function IssuePrescriptionView({
           careCode: record.code,
         });
       }
-    } catch {
-      setLookupError('Could not check Care Code right now. Please try again.');
+    } catch (err) {
+      setLookupError(describeCareCodeError(err));
     } finally {
       setLookingUp(false);
     }

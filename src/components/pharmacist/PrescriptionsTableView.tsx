@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ChevronDown, Edit3, MessageSquare, Phone, Plus, Search, SlidersHorizontal, X } from 'lucide-react';
+import { Check, ChevronDown, Copy, Edit3, MessageSquare, Phone, Plus, Search, Share2, SlidersHorizontal, X } from 'lucide-react';
 import {
   FIELD_LIMITS,
   type Prescription,
@@ -36,6 +36,7 @@ export function PrescriptionsTableView({
   const [statusFilter, setStatusFilter] = useState<'all' | PrescriptionStatus>('all');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [editingRx, setEditingRx] = useState<Prescription | null>(null);
   const [editInstructions, setEditInstructions] = useState('');
@@ -60,6 +61,35 @@ export function PrescriptionsTableView({
       );
     });
   }, [prescriptions, search, statusFilter]);
+
+  const buildRxSummary = (rx: Prescription): string => {
+    const freqLabel = FREQUENCY_META[rx.frequency].label;
+    const lines = [
+      `Pharmamate Prescription (${rx.rxNumber})`,
+      `Patient: ${rx.patientName} (${rx.patientCareCode})`,
+      `Medicine: ${rx.medicationName} — ${rx.dosage}`,
+      `Schedule: ${freqLabel}${rx.timesOfDay.length ? ` (${rx.timesOfDay.join(', ')})` : ''}`,
+      rx.instructions ? `Instructions: ${rx.instructions}` : '',
+      rx.warnings ? `Warnings: ${rx.warnings}` : '',
+      `Duration: ${formatShortDate(rx.startDate)} – ${formatShortDate(rx.endDate)}`,
+      `Status: ${STATUS_STYLE[rx.status].label}`,
+      '',
+      'Manage reminders & ask Leticia in English or Twi: https://pharmamate-yon4.onrender.com',
+    ];
+    return lines.filter(Boolean).join('\n');
+  };
+
+  const handleCopySummary = async (rx: Prescription) => {
+    try {
+      await navigator.clipboard.writeText(buildRxSummary(rx));
+      setCopiedId(rx.rxId);
+      window.setTimeout(() => {
+        setCopiedId((prev) => (prev === rx.rxId ? null : prev));
+      }, 2000);
+    } catch {
+      setCopiedId(null);
+    }
+  };
 
   const openEdit = (rx: Prescription) => {
     setEditingRx(rx);
@@ -266,6 +296,27 @@ export function PrescriptionsTableView({
                           <MessageSquare className="w-3.5 h-3.5" />
                           <span>Message</span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopySummary(rx)}
+                          className="liquid-press h-10 px-4 inline-flex items-center justify-center gap-1.5 rounded-full bg-white/90 border border-[#CBD5E1] hover:bg-white text-[#334155] text-xs font-semibold cursor-pointer"
+                        >
+                          {copiedId === rx.rxId ? (
+                            <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedId === rx.rxId ? 'Copied' : 'Copy Rx'}</span>
+                        </button>
+                        <a
+                          href={`https://wa.me/?text=${encodeURIComponent(buildRxSummary(rx))}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="liquid-press h-10 px-4 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#F0FDFA] border border-[#99F6E4] hover:bg-[#CCFBF1] text-[#0F766E] text-xs font-semibold cursor-pointer"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>WhatsApp</span>
+                        </a>
                         {!isLocked && (
                           <button
                             type="button"
