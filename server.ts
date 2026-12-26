@@ -477,6 +477,9 @@ async function fetchFromOverpass(
     selectors.push(
       `node["amenity"="pharmacy"](around:${radius},${lat},${lng});`,
       `way["amenity"="pharmacy"](around:${radius},${lat},${lng});`,
+      `node["healthcare"="pharmacy"](around:${radius},${lat},${lng});`,
+      `node["shop"="chemist"](around:${radius},${lat},${lng});`,
+      `way["shop"="chemist"](around:${radius},${lat},${lng});`,
     );
   }
   if (filter === 'all' || filter === 'hospital') {
@@ -527,8 +530,11 @@ async function fetchFromOverpass(
 
     const amenity = (tags.amenity || '').toLowerCase();
     const healthcare = (tags.healthcare || '').toLowerCase();
+    const shop = (tags.shop || '').toLowerCase();
     const kind: 'pharmacy' | 'hospital' =
-      amenity === 'pharmacy' || healthcare === 'pharmacy' ? 'pharmacy' : 'hospital';
+      amenity === 'pharmacy' || healthcare === 'pharmacy' || shop === 'chemist'
+        ? 'pharmacy'
+        : 'hospital';
     if (filter !== 'all' && kind !== filter) continue;
 
     const rawName = (tags.name || tags['name:en'] || '').trim();
@@ -563,13 +569,17 @@ async function fetchFromNominatim(
   const viewbox = `${(lng - deltaLng).toFixed(5)},${(lat + deltaLat).toFixed(5)},${(lng + deltaLng).toFixed(5)},${(lat - deltaLat).toFixed(5)}`;
 
   const terms: Array<{ q: string; kind: 'pharmacy' | 'hospital' }> = [];
-  if (filter === 'all' || filter === 'pharmacy') terms.push({ q: 'pharmacy', kind: 'pharmacy' });
+  if (filter === 'all' || filter === 'pharmacy') {
+    terms.push({ q: 'pharmacy', kind: 'pharmacy' });
+    terms.push({ q: 'chemist', kind: 'pharmacy' });
+    terms.push({ q: 'chemical shop', kind: 'pharmacy' });
+  }
   if (filter === 'all' || filter === 'hospital') {
     terms.push({ q: 'hospital', kind: 'hospital' });
     terms.push({ q: 'clinic', kind: 'hospital' });
   }
 
-  const allowedTypes = new Set(['pharmacy', 'hospital', 'clinic', 'doctors']);
+  const allowedTypes = new Set(['pharmacy', 'chemist', 'hospital', 'clinic', 'doctors']);
   const results: NormalizedCarePlace[] = [];
 
   for (const term of terms) {
@@ -596,13 +606,14 @@ async function fetchFromNominatim(
       for (const row of rows) {
         const cls = (row.class || '').toLowerCase();
         const type = (row.type || '').toLowerCase();
-        if ((cls !== 'amenity' && cls !== 'healthcare') || !allowedTypes.has(type)) continue;
+        if ((cls !== 'amenity' && cls !== 'healthcare' && cls !== 'shop') || !allowedTypes.has(type)) continue;
         const pLat = Number(row.lat);
         const pLng = Number(row.lon);
         if (!Number.isFinite(pLat) || !Number.isFinite(pLng)) continue;
         const name = (row.name || row.display_name?.split(',')[0] || '').trim();
         if (!name || name.toLowerCase() === term.q) continue;
-        const kind: 'pharmacy' | 'hospital' = type === 'pharmacy' ? 'pharmacy' : 'hospital';
+        const kind: 'pharmacy' | 'hospital' =
+          type === 'pharmacy' || type === 'chemist' ? 'pharmacy' : 'hospital';
         if (filter !== 'all' && kind !== filter) continue;
 
         const addrParts = (row.display_name || '').split(',').slice(1, 4).map((s) => s.trim()).filter(Boolean);
@@ -635,6 +646,7 @@ async function fetchFromPhoton(
   const queries: Array<{ q: string; tag: string; kind: 'pharmacy' | 'hospital' }> = [];
   if (filter === 'all' || filter === 'pharmacy') {
     queries.push({ q: 'pharmacy', tag: 'amenity:pharmacy', kind: 'pharmacy' });
+    queries.push({ q: 'chemist', tag: 'shop:chemist', kind: 'pharmacy' });
   }
   if (filter === 'all' || filter === 'hospital') {
     queries.push({ q: 'hospital', tag: 'amenity:hospital', kind: 'hospital' });
@@ -719,20 +731,20 @@ app.get('/api/nearby/places', async (req, res) => {
     return;
   }
 
-  let places: NormalizedCarePlace[] = [];
-  try {
-    places = await fetchFromOverpass(lat, lng, filter, radius);
-  } catch {
-    // All Overpass mirrors were busy; seamlessly fall through to Nominatim & Photon
-  }
+  // Query Overpass, Nominatim, and Photon in parallel so one sparse dataset
+  // never hides a closer neighbourhood pharmacy or chemical shop.
+  const [overpassRes, nomRes, photonRes] = await Promise.allSettled([
+    fetchFromOverpass(lat, lng, filter, radius),
+    fetchFromNominatim(lat, lng, filter, radius),
+    fetchFromPhoton(lat, lng, filter, radius),
+  ]);
 
-  if (places.length === 0) {
-    const [nomResults, photonResults] = await Promise.all([
-      fetchFromNominatim(lat, lng, filter, radius),
-      fetchFromPhoton(lat, lng, filter, radius),
-    ]);
-    places = dedupeAndSortPlaces([...nomResults, ...photonResults]);
-  }
+  const combined: NormalizedCarePlace[] = [];
+  if (overpassRes.status === 'fulfilled') combined.push(...overpassRes.value);
+  if (nomRes.status === 'fulfilled') combined.push(...nomRes.value);
+  if (photonRes.status === 'fulfilled') combined.push(...photonRes.value);
+
+  const places = dedupeAndSortPlaces(combined);
 
   if (places.length > 0) {
     nearbyPlacesCache.set(cacheKey, { expiresAt: Date.now() + 1000 * 60 * 10, data: places });
